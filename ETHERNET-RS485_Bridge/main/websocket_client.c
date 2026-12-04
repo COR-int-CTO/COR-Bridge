@@ -207,7 +207,7 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "⚠️ WebSocket disconnected!");
-            if (ota_ws_is_active()) {
+            if (ota_ws_session_pending()) {
                 ESP_LOGW(TAG, "Aborting interrupted WSS OTA and restoring LittleFS if needed");
                 s_ws_ota_frame_active = false;
                 ota_ws_abort();
@@ -221,7 +221,7 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_ERROR:
             ESP_LOGE(TAG, "❌ WebSocket error!");
-            if (ota_ws_is_active()) {
+            if (ota_ws_session_pending()) {
                 ESP_LOGW(TAG, "Aborting WSS OTA after transport error");
                 s_ws_ota_frame_active = false;
                 ota_ws_abort();

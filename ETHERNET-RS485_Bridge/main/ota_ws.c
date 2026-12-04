@@ -219,6 +219,12 @@ bool ota_ws_is_active(void)
     return s_active;
 }
 
+bool ota_ws_session_pending(void)
+{
+    /* Remain reconnect-protected between LittleFS completion and firmware start. */
+    return s_active || s_fs_phase_done;
+}
+
 void ota_ws_abort(void)
 {
     if (s_ota_handle) {

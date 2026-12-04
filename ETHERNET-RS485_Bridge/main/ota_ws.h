@@ -14,3 +14,4 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
                         const char *sha256_hex);
 void ota_ws_abort(void);
 bool ota_ws_is_active(void);
+bool ota_ws_session_pending(void);
