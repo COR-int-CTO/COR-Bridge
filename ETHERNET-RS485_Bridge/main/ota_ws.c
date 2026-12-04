@@ -242,6 +242,13 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     }
 
     evt_log(EVT_OTA_START, 0, 0);
+    char ready[160];
+    snprintf(ready, sizeof(ready),
+             "{\"command_type\":\"ota_ws_ready\","
+             "\"protocol_version\":1,\"transfer_id\":%" PRIu32
+             ",\"next_sequence\":0,\"next_offset\":0}",
+             transfer_id);
+    (void)websocket_send_text(ready);
     ESP_LOGW(TAG, "WSS OTA started: transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
              transfer_id, image_size, chunk_size, s_partition->label);
