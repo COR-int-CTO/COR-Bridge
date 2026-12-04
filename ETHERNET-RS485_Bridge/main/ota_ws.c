@@ -197,7 +197,7 @@ static void writer_task(void *arg)
             continue;
         }
 
-        if (mbedtls_sha256_update_ret(&s_sha, payload, payload_len) != 0) {
+        if (mbedtls_sha256_update(&s_sha, payload, payload_len) != 0) {
             send_error("sha256_update");
             ota_ws_abort();
             websocket_enable_reconnect();
@@ -340,7 +340,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
 
     mbedtls_sha256_init(&s_sha);
     s_sha_initialized = true;
-    if (mbedtls_sha256_starts_ret(&s_sha, 0) != 0) {
+    if (mbedtls_sha256_starts(&s_sha, 0) != 0) {
         ota_ws_abort();
         return ESP_FAIL;
     }
@@ -439,7 +439,7 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
         return ESP_ERR_INVALID_STATE;
     }
 
-    if (mbedtls_sha256_finish_ret(&s_sha, digest) != 0) {
+    if (mbedtls_sha256_finish(&s_sha, digest) != 0) {
         send_error("sha256_finish");
         ota_ws_abort();
         return ESP_FAIL;
