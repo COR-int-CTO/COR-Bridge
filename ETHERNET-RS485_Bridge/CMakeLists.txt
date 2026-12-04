@@ -34,12 +34,12 @@ message(STATUS "Build number: ${BUILD_NUMBER} (${BUILD_DATE})")
 
 # === Переименование прошивки после сборки ===
 add_custom_target(post_build ALL
-    COMMAND ${CMAKE_COMMAND} 
-        -DPROJECT_NAME=${PROJECT_NAME}
-        -DBUILD_NUMBER=${BUILD_NUMBER}
-        -DFW_NAME=${FW_NAME}
-        -DCMAKE_BINARY_DIR=${CMAKE_BINARY_DIR}
-        -DCMAKE_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+    COMMAND ${CMAKE_COMMAND}
+        "-DPROJECT_NAME=${PROJECT_NAME}"
+        "-DBUILD_NUMBER=${BUILD_NUMBER}"
+        "-DFW_NAME=${FW_NAME}"
+        "-DCMAKE_BINARY_DIR=${CMAKE_BINARY_DIR}"
+        "-DCMAKE_SOURCE_DIR=${CMAKE_SOURCE_DIR}"
         -P "${CMAKE_SOURCE_DIR}/post_build.cmake"
     DEPENDS app
     COMMENT "Переименование прошивки после сборки"
