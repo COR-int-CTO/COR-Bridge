@@ -54,6 +54,7 @@ typedef enum
     WS_MSG_SETTINGS,
     WS_MSG_OTA,
     WS_MSG_OTA_FINISH,
+    WS_MSG_OTA_ABORT,
     WS_MSG_TRACEROUTE,
     WS_MSG_GET_EVENTS
 
@@ -69,6 +70,7 @@ static bool handle_msg_data(cJSON *root);
 static bool handle_traceroute(cJSON *root);
 static bool handle_ota_update(cJSON *root, const char *session_id);
 static bool handle_ota_ws_finish(cJSON *root);
+static bool handle_ota_ws_abort(cJSON *root);
 static bool handle_get_events(cJSON *root);
 
 static inline uint32_t ticks_to_ms(uint32_t ticks)
@@ -104,6 +106,9 @@ static ws_message_type_t detect_message_type(cJSON *root)
         }
         if (strcmp(type, "ota_ws_finish") == 0) {
             return WS_MSG_OTA_FINISH;
+        }
+        if (strcmp(type, "ota_ws_abort") == 0) {
+            return WS_MSG_OTA_ABORT;
         }
         if (strcmp(type, "traceroute") == 0) {
         return WS_MSG_TRACEROUTE;
@@ -451,6 +456,10 @@ bool websocket_process_message(const char *json)
         case WS_MSG_OTA_FINISH:
 
             handled = handle_ota_ws_finish(root);
+            break;
+        case WS_MSG_OTA_ABORT:
+
+            handled = handle_ota_ws_abort(root);
             break;
         case WS_MSG_GET_EVENTS:           
 
@@ -1244,6 +1253,17 @@ static bool handle_ota_ws_finish(cJSON *root)
         websocket_enable_reconnect();
         ESP_LOGE(TAG, "WSS OTA finish failed: %s", esp_err_to_name(err));
     }
+    return true;
+}
+
+
+static bool handle_ota_ws_abort(cJSON *root)
+{
+    (void)root;
+    ota_ws_abort();
+    websocket_enable_reconnect();
+    websocket_send_text("{\\"command_type\\":\\"ota_ws_aborted\\",\\"protocol_version\\":1}");
+    ESP_LOGW(TAG, "WSS OTA aborted by server");
     return true;
 }
 
