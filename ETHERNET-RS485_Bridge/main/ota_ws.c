@@ -42,7 +42,7 @@ static const esp_partition_t *s_partition;
 static esp_ota_handle_t s_ota_handle;
 static mbedtls_sha256_context s_sha;
 static bool s_sha_initialized;
-static bool s_active;
+static volatile bool s_active;
 static bool s_failed;
 static uint32_t s_transfer_id;
 static uint32_t s_image_size;
@@ -50,7 +50,7 @@ static uint32_t s_chunk_size;
 static uint32_t s_next_sequence;
 static uint32_t s_next_offset;
 static char s_expected_sha256[65];
-static bool s_ready_pending;
+static volatile bool s_ready_pending;
 static char s_ready_msg[160];
 
 static uint16_t read_be16(const uint8_t *p)
