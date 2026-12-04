@@ -24,7 +24,7 @@
     "clangd.arguments": [
         "--background-index",
         "--query-driver=**",
-        "--compile-commands-dir=d:\\GitHub\\U_I_Meter_Logger\\RS232-Ethernet_Bridge\\ETHERNET-RS485_Bridge\\build"
+        "--compile-commands-dir=${workspaceFolder}/build"
       ],
     "idf.flashType": "UART",
     "idf.monitorPort": "COM7",
