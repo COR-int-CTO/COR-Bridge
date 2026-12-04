@@ -15,6 +15,17 @@
 #include "web_server.h"
 
 #define OTA_CHUNK_SIZE 4096
+
+/*
+ * The web UI sends OTA payloads in 1024-byte chunks. The multipart envelope
+ * (metadata + boundary + headers) fits in this bounded buffer.
+ *
+ * ESP-IDF HTTP server dispatches URI handlers on its single server task, so
+ * this buffer is not concurrently used by another /ota handler.
+ */
+#define OTA_HTTP_BODY_MAX 2048
+static char ota_http_body[OTA_HTTP_BODY_MAX];
+
 static const char *TAG = "OTA";
 
 static bool ota_started = false;
@@ -77,28 +88,25 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
 
     ESP_LOGI(TAG, "=== OTA POST === len=%d total_received=%d ===", req->content_len, total_received);
 
-  //  char *buffer = malloc(OTA_CHUNK_SIZE);
-
-  if (req->content_len <= 0 || req->content_len > 8192) {
-    httpd_resp_send_err(req, 413, "Chunk too large");
-    return ESP_FAIL;
-}
-
-char *buffer = malloc(req->content_len);
-if (!buffer) {
-    httpd_resp_send_err(req, 500, "No memory");
-    return ESP_FAIL;
-}
-    if (!buffer) {
-        httpd_resp_send_err(req, 500, "No memory");
+    if (req->content_len <= 0 ||
+        req->content_len > OTA_HTTP_BODY_MAX) {
+        httpd_resp_send_err(req, 413, "Chunk too large");
         return ESP_FAIL;
     }
+
+    /*
+     * Use bounded static storage instead of malloc(req->content_len):
+     * OTA upload no longer creates a variable-size heap allocation or
+     * contributes to heap fragmentation.
+     */
+    char *buffer = ota_http_body;
+    memset(buffer, 0, sizeof(ota_http_body));
 
     int total_read = 0;
     while (total_read < req->content_len) {
         int r = httpd_req_recv(req, buffer + total_read, req->content_len - total_read);
         if (r <= 0) {
-            free(buffer);
+            
             httpd_resp_send_err(req, 500, "Read error");
             return ESP_FAIL;
         }
@@ -140,7 +148,7 @@ if (!buffer) {
 
     if (!total_ptr || !chunk_ptr || !file_ptr) {
         httpd_resp_send_err(req, 400, "Bad multipart");
-        free(buffer); free(boundary_value); free(boundary_marker);
+         free(boundary_value); free(boundary_marker);
         return ESP_FAIL;
     }
 
@@ -166,7 +174,7 @@ if (!buffer) {
       if (chunk_number == 1) {
         if (!check_token(req)) {
             httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-            free(buffer);
+            
             return ESP_FAIL;
         }
     }
@@ -175,7 +183,7 @@ if (!buffer) {
     if (ota_started && total_received > 0 && chunk_number == 1) {
         ESP_LOGW(TAG, "Duplicate chunk 1 ignored (OTA already active)");
         httpd_resp_send(req, "Chunk ignored", -1);
-        free(buffer); free(boundary_value); free(boundary_marker);
+         free(boundary_value); free(boundary_marker);
         return ESP_OK;
     }
 
@@ -183,7 +191,7 @@ if (!buffer) {
     char *data_start = strstr(file_ptr, "\r\n\r\n");
     if (!data_start) {
         httpd_resp_send_err(req, 400, "No binary marker");
-        free(buffer); free(boundary_value); free(boundary_marker);
+         free(boundary_value); free(boundary_marker);
         return ESP_FAIL;
     }
     data_start += 4;
@@ -387,7 +395,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
         ESP_LOGE(TAG, "MD5 MISMATCH %s != %s", md5_client, md5_calc);
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_send(req, "MD5 MISMATCH", -1);
-        free(buffer); free(boundary_value); free(boundary_marker);
+         free(boundary_value); free(boundary_marker);
         return ESP_FAIL;
     }
 
@@ -400,7 +408,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
         ESP_LOGI(TAG, "✅ OTA finalize...");
         if (!check_token(req)) {
             httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-            free(buffer);
+            
             return ESP_FAIL;
         }
         esp_err_t err = esp_ota_end(ota_handle);
@@ -408,7 +416,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
             ESP_LOGE(TAG, "esp_ota_end failed! err=0x%x", err);
             ota_cleanup();
             httpd_resp_send_err(req, 500, "OTA end failed");
-            free(buffer); free(boundary_value); free(boundary_marker);
+             free(boundary_value); free(boundary_marker);
             return ESP_FAIL;
         }
 
@@ -418,7 +426,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
             ESP_LOGE(TAG, "esp_ota_set_boot_partition failed! err=0x%x", err);
             ota_cleanup();
             httpd_resp_send_err(req, 500, "Set boot partition failed");
-            free(buffer); free(boundary_value); free(boundary_marker);
+             free(boundary_value); free(boundary_marker);
             return ESP_FAIL;
         }
 
@@ -437,19 +445,19 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
         esp_restart();
                 
 
-        free(buffer); free(boundary_value); free(boundary_marker);
+         free(boundary_value); free(boundary_marker);
         return ESP_OK;
     }
 
     httpd_resp_send(req, "Chunk OK", -1);
 
-    free(buffer);
+    
     free(boundary_value);
     free(boundary_marker);
     return ESP_OK;
 
     exit_ok:
-    free(buffer);
+    
     if (boundary_value)  free(boundary_value);
     if (boundary_marker) free(boundary_marker);
     return ESP_OK;
@@ -458,7 +466,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
     cleanup:
     ota_cleanup();
 
-    if (buffer) free(buffer);
+    if (buffer) 
     if (boundary_value) free(boundary_value);
     if (boundary_marker) free(boundary_marker);
 
