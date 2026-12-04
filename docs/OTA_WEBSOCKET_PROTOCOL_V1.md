@@ -3,6 +3,19 @@
 This protocol transfers the combined FW_LNK package contents over the already authenticated device WebSocket: LittleFS first, firmware second.
 It does not replace or modify the legacy HTTPS pull transport (ota_pull.c).
 
+## FW_LNK container
+
+The server receives the existing post-build package without changing its format:
+
+```text
+uint32 little-endian filesystem_size
+filesystem_size bytes of storage.bin
+uint32 little-endian firmware_size
+firmware_size bytes of application .bin
+```
+
+The server validates both lengths against the exact package size and computes a separate SHA-256 for each image. It streams each range from the package file; it does not read the entire package into RAM.
+
 ## Scope
 
 - Two images are transferred sequentially under the same transfer_id: `filesystem`, then `firmware`.
@@ -102,9 +115,9 @@ the in-progress OTA handle. The current boot partition is not changed on failure
 Legacy commands containing firmware_url without transport=websocket continue to use
 the existing HTTPS pull task and ota_pull.c unchanged.
 
-## Server implementation requirements
+## Server behavior
 
-The current server implementation that sends the whole file as one send_bytes(payload) is
-not v1-compatible. It must send 28-byte-header DATA messages, wait for each ACK, and continue
-servicing the WebSocket receive loop while transfer is in progress. A sender that blocks the
-only receive loop while waiting for ACK will deadlock.
+The server streams the LittleFS range first and waits for `ota_ws_image_complete`.
+Only then does it stream the firmware range under the same transfer_id and wait for
+`ota_ws_complete`. The device receive loop remains active in a separate task while the
+sender waits for READY/ACK/completion messages, preventing the old receive-loop deadlock.
