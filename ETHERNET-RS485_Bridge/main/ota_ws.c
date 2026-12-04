@@ -499,6 +499,7 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
     s_sha_initialized = false;
 
     if (s_image_type == OTA_WS_IMAGE_FILESYSTEM) {
+        bool filesystem_only_completed = s_filesystem_only;
         char msg[224];
         snprintf(msg, sizeof(msg),
                  "{\"command_type\":\"ota_ws_image_complete\",\"protocol_version\":1,"
@@ -517,10 +518,9 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             }
             s_fs_unmounted = false;
         }
-        if (s_filesystem_only) {
+        if (filesystem_only_completed) {
             /* This was an explicitly isolated LittleFS pass. Leave the device
-               online and reconnectable; a later Firmware pass needs a new
-               explicit OTA request and must not inherit this bundle state. */
+               online and reconnectable; Firmware is a separately approved phase. */
             s_fs_phase_done = false;
             s_bundle_transfer_id = 0;
             s_filesystem_only = false;
@@ -533,7 +533,9 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             ota_ws_abort();
             return ESP_FAIL;
         }
-        ESP_LOGW(TAG, "LittleFS image written and remounted; waiting for firmware image");
+        ESP_LOGW(TAG, filesystem_only_completed
+                      ? "LittleFS-only image verified and remounted"
+                      : "LittleFS image written and remounted; waiting for firmware image");
         return ESP_OK;
     }
 
