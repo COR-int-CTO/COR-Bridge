@@ -1,0 +1,5 @@
+source "D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/bootloader/Kconfig.projbuild"
+source "D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/esp_app_format/Kconfig.projbuild"
+source "D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/esp_rom/Kconfig.projbuild"
+source "D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/esptool_py/Kconfig.projbuild"
+source "D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/partition_table/Kconfig.projbuild"

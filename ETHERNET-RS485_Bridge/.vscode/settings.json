@@ -1,0 +1,35 @@
+
+
+
+{
+    "idf.hasWalkthroughBeenShown": true,
+    "idf.showOnboardingOnInit": false,
+    "idf.espIdfPath": "C:\\Espressif\\frameworks\\esp-idf-v5.5.3",
+    "idf.pythonBinPath": "C:\\Espressif\\python_env\\idf5.5_py3.11_env\\Scripts\\python.exe",
+    "idf.customExtraPaths": [
+        "C:\\Espressif\\frameworks\\esp-idf-v5.5.3\\tools",
+        "C:\\Espressif\\python_env\\idf5.5_py3.11_env\\Scripts",
+        "C:\\Espressif\\tools\\xtensa-esp-elf\\esp-14.2.0_20251107\\xtensa-esp-elf\\bin",
+    ],
+    "idf.terminal.integratedEnv": {
+        "IDF_PATH": "C:\\Espressif\\frameworks\\esp-idf-v5.5.3",
+        "IDF_PYTHON_ENV_PATH": "C:\\Espressif\\python_env\\idf5.5_py3.11_env",
+        "PATH": "C:\\Espressif\\tools\\xtensa-esp-elf\\esp-14.2.0_20251107\\xtensa-esp-elf\\bin;C:\\Espressif\\frameworks\\esp-idf-v5.5.3\\tools;C:\\Espressif\\python_env\\idf5.5_py3.11_env\\Scripts;${env:PATH}"
+    },
+    "idf.enableIdfComponentManager": true,
+    "terminal.integrated.defaultProfile.windows": "PowerShell",
+    "idf.currentSetup": "C:/Espressif/frameworks/esp-idf-v5.5.3/",
+    "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+    "C_Cpp.intelliSenseEngine": "disabled",
+    "clangd.arguments": [
+        "--background-index",
+        "--query-driver=**",
+        "--compile-commands-dir=d:\\GitHub\\U_I_Meter_Logger\\RS232-Ethernet_Bridge\\ETHERNET-RS485_Bridge\\build"
+      ],
+    "idf.flashType": "UART",
+    "idf.monitorPort": "COM7",
+    "editor.semanticHighlighting.enabled": false,
+    "idf.port": "COM7",
+    "clangd.path": "C:\\Espressif\\tools\\esp-clang\\esp-19.1.2_20250312\\esp-clang\\bin\\clangd.exe"
+}
+
