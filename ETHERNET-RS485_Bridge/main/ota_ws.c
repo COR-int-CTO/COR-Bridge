@@ -102,7 +102,7 @@ static void send_error(const char *reason)
     (void)websocket_send_text(msg);
 }
 
-static void send_ack(uint32_t sequence, uint32_t next_sequence,
+static bool send_ack(uint32_t sequence, uint32_t next_sequence,
                      uint32_t next_offset)
 {
     char msg[224];
@@ -174,7 +174,11 @@ static void writer_task(void *arg)
 
         s_next_sequence++;
         s_next_offset += payload_len;
-        send_ack(sequence, s_next_sequence, s_next_offset);
+        if (!send_ack(sequence, s_next_sequence, s_next_offset)) {
+            ota_ws_abort();
+            websocket_enable_reconnect();
+            continue;
+        }
     }
 }
 
