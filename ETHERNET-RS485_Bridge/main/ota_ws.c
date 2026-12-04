@@ -10,6 +10,8 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
+#include "esp_littlefs.h"
+#include "littlefs_manager.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -28,6 +30,7 @@
 #define OTA_WS_PACKET_SIZE (OTA_WS_HEADER_SIZE + OTA_WS_MAX_CHUNK)
 #define OTA_WS_TASK_STACK 4096
 #define OTA_WS_TASK_PRIORITY 5
+#define OTA_WS_FLASH_SECTOR_SIZE 4096U
 
 static const char *TAG = "OTA_WS";
 
@@ -38,8 +41,14 @@ typedef struct {
 
 static QueueHandle_t s_queue;
 static TaskHandle_t s_writer_task;
+#define OTA_WS_IMAGE_FIRMWARE 0
+#define OTA_WS_IMAGE_FILESYSTEM 1
 static const esp_partition_t *s_partition;
 static esp_ota_handle_t s_ota_handle;
+static uint8_t s_image_type = OTA_WS_IMAGE_FIRMWARE;
+static bool s_fs_unmounted;
+static bool s_fs_phase_done;
+static uint32_t s_bundle_transfer_id;
 static mbedtls_sha256_context s_sha;
 static bool s_sha_initialized;
 static volatile bool s_active;
@@ -156,7 +165,9 @@ static void writer_task(void *arg)
             continue;
         }
 
-        esp_err_t err = esp_ota_write(s_ota_handle, payload, payload_len);
+        esp_err_t err = (s_image_type == OTA_WS_IMAGE_FILESYSTEM)
+            ? esp_partition_write(s_partition, offset, payload, payload_len)
+            : esp_ota_write(s_ota_handle, payload, payload_len);
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
             send_error("flash_write");
@@ -197,6 +208,15 @@ void ota_ws_abort(void)
         mbedtls_sha256_free(&s_sha);
         s_sha_initialized = false;
     }
+    if (s_fs_unmounted) {
+        esp_err_t mount_err = littlefs_init();
+        if (mount_err == ESP_OK) {
+            s_fs_unmounted = false;
+            ESP_LOGW(TAG, "LittleFS remounted after OTA abort");
+        } else {
+            ESP_LOGE(TAG, "LittleFS remount after OTA abort failed: %s", esp_err_to_name(mount_err));
+        }
+    }
     if (s_queue) {
         xQueueReset(s_queue);
     }
@@ -209,24 +229,62 @@ void ota_ws_abort(void)
     s_chunk_size = 0;
     s_next_sequence = 0;
     s_next_offset = 0;
+    s_image_type = OTA_WS_IMAGE_FIRMWARE;
     memset(s_expected_sha256, 0, sizeof(s_expected_sha256));
 }
 
 esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
-                       uint32_t chunk_size, const char *sha256_hex)
+                       uint32_t chunk_size, const char *sha256_hex,
+                       const char *image_type)
 {
     if (s_active || !transfer_id || !image_size ||
         chunk_size == 0 || chunk_size > OTA_WS_MAX_CHUNK ||
-        !sha256_hex || strlen(sha256_hex) != 64) {
+        !sha256_hex || strlen(sha256_hex) != 64 || !image_type ||
+        (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0)) {
         return ESP_ERR_INVALID_ARG;
     }
 
     ota_ws_abort();
 
-    s_partition = esp_ota_get_next_update_partition(NULL);
-    if (!s_partition || image_size > s_partition->size) {
-        ESP_LOGE(TAG, "Image does not fit OTA partition");
-        return ESP_ERR_INVALID_SIZE;
+    if (strcmp(image_type, "filesystem") == 0) {
+        if (s_fs_phase_done && s_bundle_transfer_id != transfer_id) {
+            s_fs_phase_done = false;
+            s_bundle_transfer_id = 0;
+        }
+        s_partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+                                                ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,
+                                                "storage");
+        if (!s_partition || image_size > s_partition->size) {
+            ESP_LOGE(TAG, "LittleFS image does not fit storage partition");
+            return ESP_ERR_INVALID_SIZE;
+        }
+        esp_err_t unmount_err = esp_vfs_littlefs_unregister("storage");
+        if (unmount_err != ESP_OK) {
+            ESP_LOGE(TAG, "LittleFS unmount failed: %s", esp_err_to_name(unmount_err));
+            return unmount_err;
+        }
+        s_fs_unmounted = true;
+        uint32_t erase_size = (image_size + OTA_WS_FLASH_SECTOR_SIZE - 1U) & ~(OTA_WS_FLASH_SECTOR_SIZE - 1U);
+        esp_err_t erase_err = esp_partition_erase_range(s_partition, 0, erase_size);
+        if (erase_err != ESP_OK) {
+            ESP_LOGE(TAG, "LittleFS erase failed: %s", esp_err_to_name(erase_err));
+            ota_ws_abort();
+            return erase_err;
+        }
+        s_image_type = OTA_WS_IMAGE_FILESYSTEM;
+        s_bundle_transfer_id = transfer_id;
+        s_fs_phase_done = false;
+    } else {
+        if (!s_fs_phase_done || s_bundle_transfer_id != transfer_id) {
+            ESP_LOGE(TAG, "Firmware image must follow the filesystem image in the same bundle");
+            return ESP_ERR_INVALID_STATE;
+        }
+        s_partition = esp_ota_get_next_update_partition(NULL);
+        if (!s_partition || image_size > s_partition->size) {
+            ESP_LOGE(TAG, "Firmware image does not fit OTA partition");
+            return ESP_ERR_INVALID_SIZE;
+        }
+        s_image_type = OTA_WS_IMAGE_FIRMWARE;
     }
 
     for (size_t i = 0; i < 64; ++i) {
@@ -241,11 +299,14 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     }
     s_expected_sha256[64] = '\0';
 
-    esp_err_t err = esp_ota_begin(s_partition, image_size, &s_ota_handle);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
-        s_ota_handle = 0;
-        return err;
+    esp_err_t err = ESP_OK;
+    if (s_image_type == OTA_WS_IMAGE_FIRMWARE) {
+        err = esp_ota_begin(s_partition, image_size, &s_ota_handle);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
+            s_ota_handle = 0;
+            return err;
+        }
     }
 
     mbedtls_sha256_init(&s_sha);
@@ -291,9 +352,9 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
         ota_ws_packet_t wake = { .len = 0 };
         (void)xQueueSend(s_queue, &wake, 0);
     }
-    ESP_LOGW(TAG, "WSS OTA started: transfer=%" PRIu32 ", size=%" PRIu32
+    ESP_LOGW(TAG, "WSS OTA started: type=%s transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
-             transfer_id, image_size, chunk_size, s_partition->label);
+             image_type, transfer_id, image_size, chunk_size, s_partition->label);
     return ESP_OK;
 }
 
@@ -368,6 +429,34 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
 
     mbedtls_sha256_free(&s_sha);
     s_sha_initialized = false;
+
+    if (s_image_type == OTA_WS_IMAGE_FILESYSTEM) {
+        char msg[224];
+        snprintf(msg, sizeof(msg),
+                 "{\"command_type\":\"ota_ws_image_complete\",\"protocol_version\":1,"
+                 "\"transfer_id\":%" PRIu32 ",\"image_type\":\"filesystem\","
+                 "\"size_bytes\":%" PRIu32 ",\"sha256\":\"%s\"}",
+                 s_transfer_id, s_image_size, digest_hex);
+        s_active = false;
+        s_next_offset = 0;
+        s_next_sequence = 0;
+        s_fs_phase_done = true;
+        if (s_fs_unmounted) {
+            esp_err_t mount_err = littlefs_init();
+            if (mount_err != ESP_OK) {
+                send_error("littlefs_remount");
+                ota_ws_abort();
+                return mount_err;
+            }
+            s_fs_unmounted = false;
+        }
+        if (!send_control_json(msg)) {
+            ota_ws_abort();
+            return ESP_FAIL;
+        }
+        ESP_LOGW(TAG, "LittleFS image written and remounted; waiting for firmware image");
+        return ESP_OK;
+    }
 
     esp_err_t err = esp_ota_end(s_ota_handle);
     s_ota_handle = 0;

@@ -1,11 +1,13 @@
 # COR OTA over WebSocket protocol v1
 
-This protocol adds firmware-image transfer over the already authenticated device WebSocket.
+This protocol transfers the combined FW_LNK package contents over the already authenticated device WebSocket: LittleFS first, firmware second.
 It does not replace or modify the legacy HTTPS pull transport (ota_pull.c).
 
 ## Scope
 
-- image_type is firmware only in v1.
+- Two images are transferred sequentially under the same transfer_id: `filesystem`, then `firmware`.
+- The existing partition table is unchanged. LittleFS is written to the existing `storage` partition; firmware is written to the inactive OTA app slot.
+- The device unmounts LittleFS before erasing/writing it and remounts it after the filesystem image has been verified. Power loss during this write can corrupt LittleFS (accepted project trade-off).
 - One binary WebSocket message carries one data block.
 - Maximum payload is 1024 bytes.
 - Stop-and-wait flow control: the server MUST wait for the device ACK before sending the next block.
@@ -20,7 +22,7 @@ It does not replace or modify the legacy HTTPS pull transport (ota_pull.c).
   "transport": "websocket",
   "protocol_version": 1,
   "transfer_id": 305419896,
-  "image_type": "firmware",
+  "image_type": "filesystem",
   "filename": "firmware.bin",
   "size_bytes": 1339264,
   "chunk_size": 1024,
@@ -28,8 +30,7 @@ It does not replace or modify the legacy HTTPS pull transport (ota_pull.c).
 }
 ```
 
-The device validates the metadata and available OTA partition, calls esp_ota_begin(),
-then sends ota_ws_ready with next_sequence=0 and next_offset=0.
+For `filesystem`, the device validates the existing `storage` partition, unmounts LittleFS, erases the rounded-up image range, and sends `ota_ws_ready`. For `firmware`, it validates the inactive OTA slot and calls `esp_ota_begin()`. Firmware start is accepted only after a successful filesystem image with the same transfer_id.
 The server must not send data before receiving this response.
 
 ## Binary DATA message
@@ -48,7 +49,7 @@ Each binary WebSocket message has a 28-byte header followed by payload bytes.
 | 20 | 2 | Payload length | unsigned big-endian |
 | 22 | 2 | Reserved | big-endian, must be 0 |
 | 24 | 4 | CRC32 | unsigned big-endian, IEEE CRC-32 of payload only |
-| 28 | N | Payload | raw firmware bytes |
+| 28 | N | Payload | raw image bytes |
 
 payload_length must be between 1 and chunk_size; the full message length must equal
 28 + payload_length. Every block must use the expected transfer ID, sequence and offset.
@@ -59,7 +60,7 @@ validating its 28-byte application header.
 
 ## ACK (text JSON)
 
-After a block has been successfully written with esp_ota_write() and included in the
+After a block has been successfully written to the target partition (LittleFS via esp_partition_write(), firmware via esp_ota_write()) and included in the
 running SHA-256 digest, the device sends:
 
 ```json
@@ -79,7 +80,7 @@ A missing ACK must be treated as a transfer timeout; do not send the next block 
 
 ## Finish (text JSON)
 
-After the ACK for the final block, the server sends:
+After the ACK for the final block of each image, the server sends:
 
 ```json
 {
@@ -91,9 +92,7 @@ After the ACK for the final block, the server sends:
 }
 ```
 
-The device checks exact byte count, confirms finish metadata matches start metadata, finalizes
-SHA-256, compares the digest, calls esp_ota_end() and esp_ota_set_boot_partition().
-It then sends ota_ws_complete and reboots.
+The device checks exact byte count and SHA-256. For `filesystem`, it remounts LittleFS and sends `ota_ws_image_complete`; the server must then start the `firmware` image using the same transfer_id. For `firmware`, the device calls esp_ota_end() and esp_ota_set_boot_partition(), sends ota_ws_complete, and reboots.
 
 ## Errors and compatibility
 

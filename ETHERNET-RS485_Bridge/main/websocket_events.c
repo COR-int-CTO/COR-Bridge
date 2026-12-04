@@ -1172,7 +1172,9 @@ static bool handle_ota_update(cJSON *root, const char *session_id)
             size->valuedouble > 4294967295.0 ||
             !cJSON_IsNumber(chunk) || chunk->valueint <= 0 ||
             chunk->valueint > 1024 ||
-            !cJSON_IsString(image) || strcmp(image->valuestring, "firmware") != 0 ||
+            !cJSON_IsString(image) ||
+            (strcmp(image->valuestring, "firmware") != 0 &&
+             strcmp(image->valuestring, "filesystem") != 0) ||
             !cJSON_IsString(sha) || !sha->valuestring) {
             websocket_send_text("{\"command_type\":\"ota_ws_error\",\"reason\":\"invalid_start_metadata\"}");
             return true;
@@ -1182,7 +1184,8 @@ static bool handle_ota_update(cJSON *root, const char *session_id)
         esp_err_t err = ota_ws_start((uint32_t)transfer->valuedouble,
                                      (uint32_t)size->valuedouble,
                                      (uint32_t)chunk->valueint,
-                                     sha->valuestring);
+                                     sha->valuestring,
+                                     image->valuestring);
         if (err != ESP_OK) {
             websocket_enable_reconnect();
             char msg[160];
