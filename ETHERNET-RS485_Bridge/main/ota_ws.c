@@ -6,6 +6,7 @@
 #include <inttypes.h>
 
 #include "esp_log.h"
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_system.h"
@@ -73,6 +74,22 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len)
     return ~crc;
 }
 
+static bool send_control_json(const char *msg)
+{
+    /* ACK/READY are protocol-critical. Wait for TLS headroom rather than
+       silently dropping them under transient heap pressure. */
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        size_t largest = heap_caps_get_largest_free_block(
+            MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (largest >= 6000 && websocket_send_text(msg)) {
+            return true;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    ESP_LOGE(TAG, "Unable to send OTA control message: insufficient WS/TLS headroom");
+    return false;
+}
+
 static void send_error(const char *reason)
 {
     char msg[192];
@@ -80,7 +97,7 @@ static void send_error(const char *reason)
              "{\"command_type\":\"ota_ws_error\","
              "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
              "\"reason\":\"%s\"}", s_transfer_id, reason);
-    (void)websocket_send_text(msg);
+    (void)send_control_json(msg);
 }
 
 static void send_ack(uint32_t sequence, uint32_t next_sequence,
@@ -119,22 +136,25 @@ static void writer_task(void *arg)
         if (sequence != s_next_sequence || offset != s_next_offset ||
             payload_len == 0 || payload_len > s_chunk_size ||
             payload_len > s_image_size - s_next_offset) {
-            s_failed = true;
             send_error("sequence_or_length");
+            ota_ws_abort();
+            websocket_enable_reconnect();
             continue;
         }
 
         esp_err_t err = esp_ota_write(s_ota_handle, payload, payload_len);
         if (err != ESP_OK) {
-            s_failed = true;
             ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
             send_error("flash_write");
+            ota_ws_abort();
+            websocket_enable_reconnect();
             continue;
         }
 
         if (mbedtls_sha256_update_ret(&s_sha, payload, payload_len) != 0) {
-            s_failed = true;
             send_error("sha256_update");
+            ota_ws_abort();
+            websocket_enable_reconnect();
             continue;
         }
 
@@ -248,7 +268,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
              "\"protocol_version\":1,\"transfer_id\":%" PRIu32
              ",\"next_sequence\":0,\"next_offset\":0}",
              transfer_id);
-    (void)websocket_send_text(ready);
+    (void)send_control_json(ready);
     ESP_LOGW(TAG, "WSS OTA started: transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
              transfer_id, image_size, chunk_size, s_partition->label);
