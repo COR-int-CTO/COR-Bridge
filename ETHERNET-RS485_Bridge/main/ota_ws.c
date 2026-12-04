@@ -386,7 +386,7 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
              "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
              "\"size_bytes\":%" PRIu32 ",\"sha256\":\"%s\"}",
              s_transfer_id, s_image_size, digest_hex);
-    (void)websocket_send_text(msg);
+    (void)send_control_json(msg);
 
     ESP_LOGW(TAG, "WSS OTA complete; rebooting");
     evt_log(EVT_OTA_DONE, 0, 0);
