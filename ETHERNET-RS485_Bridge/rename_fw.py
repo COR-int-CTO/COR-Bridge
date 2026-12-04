@@ -1,29 +1,25 @@
+#!/usr/bin/env python3
+"""Копирует собранную ESP-IDF прошивку под заданным именем."""
 
-
-
+from pathlib import Path
 import sys
-import os
 import shutil
 
-if len(sys.argv) < 2:
-    print("Usage: rename_fw.py <new_fw_name>")
-    sys.exit(1)
+if len(sys.argv) != 2:
+    raise SystemExit("Usage: python rename_fw.py <new_fw_name>")
 
-new_name = sys.argv[1]
+name = sys.argv[1]
+if Path(name).name != name:
+    raise SystemExit("Имя файла не должно содержать путь")
 
-# Путь к бинарнику прошивки, который сгенерировал ESP-IDF
-bin_path = os.path.join("build", "ETHERNET_RS485_Bridge.bin")
-if not os.path.exists(bin_path):
-    print(f"❌ Файл {bin_path} не найден. Соберите прошивку сначала.")
-    sys.exit(1)
+project_dir = Path(__file__).resolve().parent
+build_dir = project_dir / "build"
+source = build_dir / "ETHERNET_RS485_Bridge.bin"
+destination = build_dir / name
 
-# Новый путь
-new_path = os.path.join("build", new_name)
+if not source.is_file():
+    raise SystemExit(f"Файл прошивки не найден: {source}")
 
-# Копируем и удаляем старый
-shutil.copy(bin_path, new_path)
-os.remove(bin_path)
-
-print(f"✅ Прошивка переименована: {new_path}")
-
-
+build_dir.mkdir(parents=True, exist_ok=True)
+shutil.copy2(source, destination)
+print(f"Прошивка скопирована: {destination}")

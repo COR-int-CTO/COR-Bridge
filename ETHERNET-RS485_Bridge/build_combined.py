@@ -1,48 +1,42 @@
+#!/usr/bin/env python3
+"""
+Создаёт legacy combined-файл: APP + имя пакета + LittleFS image.
 
+Все пути вычисляются относительно расположения этого скрипта, а не текущей
+рабочей директории. Образ storage.bin должен быть предварительно создан ESP-IDF
+целью littlefs_create_partition_image.
+"""
 
-
-import os
-import sys
+from pathlib import Path
 import shutil
-import subprocess
+import sys
 
-if len(sys.argv) > 1:
-    FW_NAME = sys.argv[1]
-else:
-    FW_NAME = "COR-Bridge.bin"
+PROJECT_DIR = Path(__file__).resolve().parent
+BUILD_DIR = PROJECT_DIR / "build"
 
-APP_BIN  = "build/ETHERNET_RS485_Bridge.bin"
-LFS_DIR  = "main/data"
-FS_BIN   = "build/littlefs.bin"
-COMBINED = f"build/{FW_NAME}"
+FW_NAME = sys.argv[1] if len(sys.argv) > 1 else "COR-Bridge.bin"
+if Path(FW_NAME).name != FW_NAME:
+    raise SystemExit("Имя выходного файла не должно содержать путь")
 
-FS_MARKER = FW_NAME.encode("utf-8")
-FS_SIZE   = 0x60000  # 384 KB
-MKLITTLEFS = r'D:\GitHub\U_I_Meter_Logger\RS232-Ethernet_Bridge\ETHERNET-RS485_Bridge\mklittlefs\mklittlefs.exe'
+APP_BIN = BUILD_DIR / "ETHERNET_RS485_Bridge.bin"
+FS_BIN = BUILD_DIR / "storage.bin"
+OUTPUT = BUILD_DIR / FW_NAME
 
-os.makedirs("build", exist_ok=True)
-if os.path.exists(FS_BIN):
-    os.remove(FS_BIN)
+for required in (APP_BIN, FS_BIN):
+    if not required.is_file():
+        raise SystemExit(f"Не найден файл: {required}\nСначала выполните полную сборку ESP-IDF.")
 
-ret = subprocess.call([
-    MKLITTLEFS,
-    "-c", LFS_DIR,
-    "-b", "4096",
-    "-p", "256",
-    "-s", hex(FS_SIZE),
-    FS_BIN
-])
-if ret != 0:
-    print("❌ Ошибка создания FS бинарника")
-    sys.exit(1)
+BUILD_DIR.mkdir(parents=True, exist_ok=True)
+marker = FW_NAME.encode("utf-8")
 
-with open(COMBINED, "wb") as out:
-    with open(APP_BIN, "rb") as f:
-        shutil.copyfileobj(f, out)
-    out.write(FS_MARKER)
-    with open(FS_BIN, "rb") as f:
-        shutil.copyfileobj(f, out)
+with OUTPUT.open("wb") as out:
+    with APP_BIN.open("rb") as src:
+        shutil.copyfileobj(src, out)
+    out.write(marker)
+    with FS_BIN.open("rb") as src:
+        shutil.copyfileobj(src, out)
 
-print(f"✅ Combined файл создан: {COMBINED}")
-
-
+print(f"APP:      {APP_BIN}")
+print(f"LittleFS: {FS_BIN}")
+print(f"OUTPUT:   {OUTPUT}")
+print(f"Размер:   {OUTPUT.stat().st_size} bytes")
