@@ -244,6 +244,16 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
         return ESP_ERR_INVALID_ARG;
     }
 
+    /* Validate the digest string before any destructive filesystem operation. */
+    for (size_t i = 0; i < 64; ++i) {
+        char ch = sha256_hex[i];
+        if (!((ch >= '0' && ch <= '9') ||
+              (ch >= 'a' && ch <= 'f') ||
+              (ch >= 'A' && ch <= 'F'))) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+
     ota_ws_abort();
 
     if (strcmp(image_type, "filesystem") == 0) {
@@ -289,11 +299,6 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
 
     for (size_t i = 0; i < 64; ++i) {
         char ch = sha256_hex[i];
-        if (!((ch >= '0' && ch <= '9') ||
-              (ch >= 'a' && ch <= 'f') ||
-              (ch >= 'A' && ch <= 'F'))) {
-            return ESP_ERR_INVALID_ARG;
-        }
         s_expected_sha256[i] = (ch >= 'A' && ch <= 'F')
                                    ? (char)(ch - 'A' + 'a') : ch;
     }
@@ -440,7 +445,6 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
         s_active = false;
         s_next_offset = 0;
         s_next_sequence = 0;
-        s_fs_phase_done = true;
         if (s_fs_unmounted) {
             esp_err_t mount_err = littlefs_init();
             if (mount_err != ESP_OK) {
@@ -450,6 +454,7 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             }
             s_fs_unmounted = false;
         }
+        s_fs_phase_done = true;
         if (!send_control_json(msg)) {
             ota_ws_abort();
             return ESP_FAIL;
