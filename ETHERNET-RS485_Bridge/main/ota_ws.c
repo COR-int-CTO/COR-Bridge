@@ -47,6 +47,7 @@ static esp_ota_handle_t s_ota_handle;
 static uint8_t s_image_type = OTA_WS_IMAGE_FIRMWARE;
 static bool s_fs_unmounted;
 static bool s_fs_phase_done;
+static bool s_filesystem_only;
 static uint32_t s_bundle_transfer_id;
 static mbedtls_sha256_context s_sha;
 static bool s_sha_initialized;
@@ -288,17 +289,19 @@ void ota_ws_abort(void)
     s_next_sequence = 0;
     s_next_offset = 0;
     s_image_type = OTA_WS_IMAGE_FIRMWARE;
+    s_filesystem_only = false;
     memset(s_expected_sha256, 0, sizeof(s_expected_sha256));
 }
 
 esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
                        uint32_t chunk_size, const char *sha256_hex,
-                       const char *image_type)
+                       const char *image_type, bool filesystem_only)
 {
     if (s_active || !transfer_id || !image_size ||
         chunk_size == 0 || chunk_size > OTA_WS_MAX_CHUNK ||
         !sha256_hex || strlen(sha256_hex) != 64 || !image_type ||
-        (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0)) {
+        (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0) ||
+        (filesystem_only && strcmp(image_type, "filesystem") != 0)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -313,6 +316,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     }
 
     ota_ws_abort();
+    s_filesystem_only = filesystem_only;
 
     if (strcmp(image_type, "filesystem") == 0) {
         /* A new filesystem phase invalidates any previously completed bundle phase. */
@@ -513,7 +517,18 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             }
             s_fs_unmounted = false;
         }
-        s_fs_phase_done = true;
+        if (s_filesystem_only) {
+            /* This was an explicitly isolated LittleFS pass. Leave the device
+               online and reconnectable; a later Firmware pass needs a new
+               explicit OTA request and must not inherit this bundle state. */
+            s_fs_phase_done = false;
+            s_bundle_transfer_id = 0;
+            s_filesystem_only = false;
+            websocket_enable_reconnect();
+            ESP_LOGW(TAG, "LittleFS-only OTA verified; WebSocket reconnect re-enabled");
+        } else {
+            s_fs_phase_done = true;
+        }
         if (!send_control_json(msg)) {
             ota_ws_abort();
             return ESP_FAIL;
