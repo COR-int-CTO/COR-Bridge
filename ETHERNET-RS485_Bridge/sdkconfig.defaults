@@ -48,3 +48,6 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 # Physical module flash is 4 MB; keep the image header consistent.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Wi-Fi pool tuning: first controlled step (dynamic RX 32 -> 24).
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=24
