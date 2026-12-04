@@ -50,6 +50,8 @@ static uint32_t s_chunk_size;
 static uint32_t s_next_sequence;
 static uint32_t s_next_offset;
 static char s_expected_sha256[65];
+static bool s_ready_pending;
+static char s_ready_msg[160];
 
 static uint16_t read_be16(const uint8_t *p)
 {
@@ -185,6 +187,7 @@ void ota_ws_abort(void)
     s_partition = NULL;
     s_active = false;
     s_failed = false;
+    s_ready_pending = false;
     s_transfer_id = 0;
     s_image_size = 0;
     s_chunk_size = 0;
@@ -262,13 +265,16 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     }
 
     evt_log(EVT_OTA_START, 0, 0);
-    char ready[160];
-    snprintf(ready, sizeof(ready),
+    snprintf(s_ready_msg, sizeof(s_ready_msg),
              "{\"command_type\":\"ota_ws_ready\","
              "\"protocol_version\":1,\"transfer_id\":%" PRIu32
              ",\"next_sequence\":0,\"next_offset\":0}",
              transfer_id);
-    (void)send_control_json(ready);
+    s_ready_pending = true;
+    if (s_writer_task) {
+        ota_ws_packet_t wake = { .len = 0 };
+        (void)xQueueSend(s_queue, &wake, 0);
+    }
     ESP_LOGW(TAG, "WSS OTA started: transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
              transfer_id, image_size, chunk_size, s_partition->label);
