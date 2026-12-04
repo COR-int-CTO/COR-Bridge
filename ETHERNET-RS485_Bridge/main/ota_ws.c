@@ -61,6 +61,32 @@ static char s_expected_sha256[65];
 static volatile bool s_ready_pending;
 static char s_ready_msg[160];
 
+esp_err_t ota_ws_probe(uint32_t image_size)
+{
+    if (s_active || s_fs_unmounted || image_size == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "storage");
+    if (!partition || image_size > partition->size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t total = 0, used = 0;
+    esp_err_t err = esp_littlefs_info("storage", &total, &used);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "LittleFS probe: mounted filesystem info unavailable: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+    if (total == 0 || total > partition->size || used > total) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    ESP_LOGI(TAG, "LittleFS probe OK: partition=%" PRIu32
+                  ", total=%u, used=%u, incoming=%" PRIu32,
+             (uint32_t)partition->size, (unsigned)total, (unsigned)used, image_size);
+    return ESP_OK;
+}
+
 static esp_err_t ota_ws_remount_littlefs(void)
 {
     esp_vfs_littlefs_conf_t conf = {
