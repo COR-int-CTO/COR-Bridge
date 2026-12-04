@@ -107,6 +107,13 @@ After the ACK for the final block of each image, the server sends:
 
 The device checks exact byte count and SHA-256. For `filesystem`, it remounts LittleFS and sends `ota_ws_image_complete`; the server must then start the `firmware` image using the same transfer_id. For `firmware`, the device calls esp_ota_end() and esp_ota_set_boot_partition(), sends ota_ws_complete, and reboots.
 
+## Abort
+
+If the server-side sender times out or encounters an I/O error, it sends
+`command_type: "ota_ws_abort"` with the active `transfer_id`. The device aborts
+the current image, attempts to remount LittleFS if it was unmounted, and re-enables
+WebSocket reconnect.
+
 ## Errors and compatibility
 
 The device sends ota_ws_error on validation, sequence, Flash or digest errors and aborts
