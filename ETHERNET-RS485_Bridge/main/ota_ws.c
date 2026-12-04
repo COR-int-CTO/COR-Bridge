@@ -72,17 +72,22 @@ esp_err_t ota_ws_probe(uint32_t image_size)
         return ESP_ERR_INVALID_SIZE;
     }
     size_t total = 0, used = 0;
-    esp_err_t err = esp_littlefs_info("storage", &total, &used);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "LittleFS probe: mounted filesystem info unavailable: %s",
-                 esp_err_to_name(err));
-        return err;
-    }
-    if (total == 0 || total > partition->size || used > total) {
+    esp_err_t info_err = s_fs_unmounted
+        ? ESP_ERR_INVALID_STATE
+        : esp_littlefs_info("storage", &total, &used);
+    if (info_err == ESP_OK && (total == 0 || total > partition->size || used > total)) {
         return ESP_ERR_INVALID_SIZE;
     }
-    ESP_LOGI(TAG, "LittleFS probe OK: partition=%" PRIu32
-                  ", total=%u, used=%u, incoming=%" PRIu32,
+    if (info_err != ESP_OK) {
+        /* A damaged/unmounted filesystem can still be recovered by replacing
+           the complete storage image. The probe must never mount, format,
+           unregister, or erase it. */
+        ESP_LOGW(TAG, "LittleFS probe: existing filesystem unavailable (%s); "
+                      "partition replacement remains possible",
+                 esp_err_to_name(info_err));
+    }
+    ESP_LOGI(TAG, "LittleFS OTA probe OK: partition=%" PRIu32
+                  ", existing_total=%u, existing_used=%u, incoming=%" PRIu32,
              (uint32_t)partition->size, (unsigned)total, (unsigned)used, image_size);
     return ESP_OK;
 }
@@ -320,12 +325,16 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
             ESP_LOGE(TAG, "LittleFS image does not fit storage partition");
             return ESP_ERR_INVALID_SIZE;
         }
-        esp_err_t unmount_err = esp_vfs_littlefs_unregister("storage");
-        if (unmount_err != ESP_OK) {
-            ESP_LOGE(TAG, "LittleFS unmount failed: %s", esp_err_to_name(unmount_err));
-            return unmount_err;
+        if (!s_fs_unmounted) {
+            esp_err_t unmount_err = esp_vfs_littlefs_unregister("storage");
+            if (unmount_err != ESP_OK) {
+                ESP_LOGE(TAG, "LittleFS unmount failed: %s", esp_err_to_name(unmount_err));
+                return unmount_err;
+            }
+            s_fs_unmounted = true;
+        } else {
+            ESP_LOGW(TAG, "LittleFS is already unmounted; continuing with partition replacement");
         }
-        s_fs_unmounted = true;
         uint32_t erase_size = (image_size + OTA_WS_FLASH_SECTOR_SIZE - 1U) & ~(OTA_WS_FLASH_SECTOR_SIZE - 1U);
         esp_err_t erase_err = esp_partition_erase_range(s_partition, 0, erase_size);
         if (erase_err != ESP_OK) {
