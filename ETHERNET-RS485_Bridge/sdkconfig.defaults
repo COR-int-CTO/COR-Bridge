@@ -45,3 +45,6 @@ CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 
 
 
+
+# Physical module flash is 4 MB; keep the image header consistent.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
