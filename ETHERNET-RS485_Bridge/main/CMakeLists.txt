@@ -23,6 +23,7 @@ idf_component_register(
         "ws_server.c"
         "web_auth.c"
         "ota_pull.c"
+        "ota_ws.c"
         "dns_server.c"
         "server_handlers.c"
         "modbus_tcp_client.c"
@@ -50,6 +51,7 @@ idf_component_register(
         esp_https_ota
         esp_http_server
         esp_websocket_client
+        mbedtls
     EMBED_TXTFILES "ca_cert.pem"
 )
 
