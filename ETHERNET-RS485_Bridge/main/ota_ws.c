@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <inttypes.h>
 
 #include "esp_log.h"
@@ -159,10 +160,8 @@ void ota_ws_abort(void)
         s_sha_initialized = false;
     }
     if (s_queue) {
-        vQueueDelete(s_queue);
-        s_queue = NULL;
+        xQueueReset(s_queue);
     }
-    s_writer_task = NULL;
     s_partition = NULL;
     s_active = false;
     s_failed = false;
@@ -217,10 +216,14 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
         return ESP_FAIL;
     }
 
-    s_queue = xQueueCreate(1, sizeof(ota_ws_packet_t));
     if (!s_queue) {
-        ota_ws_abort();
-        return ESP_ERR_NO_MEM;
+        s_queue = xQueueCreate(1, sizeof(ota_ws_packet_t));
+        if (!s_queue) {
+            ota_ws_abort();
+            return ESP_ERR_NO_MEM;
+        }
+    } else {
+        xQueueReset(s_queue);
     }
 
     s_transfer_id = transfer_id;
@@ -231,7 +234,8 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     s_failed = false;
     s_active = true;
 
-    if (xTaskCreate(writer_task, "ota_ws_writer", OTA_WS_TASK_STACK,
+    if (!s_writer_task &&
+        xTaskCreate(writer_task, "ota_ws_writer", OTA_WS_TASK_STACK,
                     NULL, OTA_WS_TASK_PRIORITY, &s_writer_task) != pdPASS) {
         ota_ws_abort();
         return ESP_ERR_NO_MEM;
