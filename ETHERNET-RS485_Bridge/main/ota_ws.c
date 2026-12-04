@@ -1,0 +1,349 @@
+#include "ota_ws.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <inttypes.h>
+
+#include "esp_log.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "mbedtls/sha256.h"
+#include "websocket_client.h"
+#include "event_log.h"
+
+#define OTA_WS_MAGIC_0 'C'
+#define OTA_WS_MAGIC_1 'O'
+#define OTA_WS_MAGIC_2 'R'
+#define OTA_WS_MAGIC_3 '1'
+#define OTA_WS_VERSION 1
+#define OTA_WS_TYPE_DATA 1
+#define OTA_WS_HEADER_SIZE 28
+#define OTA_WS_MAX_CHUNK 1024
+#define OTA_WS_PACKET_SIZE (OTA_WS_HEADER_SIZE + OTA_WS_MAX_CHUNK)
+#define OTA_WS_TASK_STACK 4096
+#define OTA_WS_TASK_PRIORITY 5
+
+static const char *TAG = "OTA_WS";
+
+typedef struct {
+    size_t len;
+    uint8_t bytes[OTA_WS_PACKET_SIZE];
+} ota_ws_packet_t;
+
+static QueueHandle_t s_queue;
+static TaskHandle_t s_writer_task;
+static const esp_partition_t *s_partition;
+static esp_ota_handle_t s_ota_handle;
+static mbedtls_sha256_context s_sha;
+static bool s_sha_initialized;
+static bool s_active;
+static bool s_failed;
+static uint32_t s_transfer_id;
+static uint32_t s_image_size;
+static uint32_t s_chunk_size;
+static uint32_t s_next_sequence;
+static uint32_t s_next_offset;
+static char s_expected_sha256[65];
+
+static uint16_t read_be16(const uint8_t *p)
+{
+    return ((uint16_t)p[0] << 8) | p[1];
+}
+
+static uint32_t read_be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | p[3];
+}
+
+static uint32_t crc32_ieee(const uint8_t *data, size_t len)
+{
+    uint32_t crc = 0xFFFFFFFFU;
+    for (size_t i = 0; i < len; ++i) {
+        crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            crc = (crc >> 1) ^ (0xEDB88320U & (uint32_t)-(int32_t)(crc & 1U));
+        }
+    }
+    return ~crc;
+}
+
+static void send_error(const char *reason)
+{
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "{\"command_type\":\"ota_ws_error\","
+             "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
+             "\"reason\":\"%s\"}", s_transfer_id, reason);
+    (void)websocket_send_text(msg);
+}
+
+static void send_ack(uint32_t sequence, uint32_t next_sequence,
+                     uint32_t next_offset)
+{
+    char msg[224];
+    snprintf(msg, sizeof(msg),
+             "{\"command_type\":\"ota_ws_ack\","
+             "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
+             "\"sequence\":%" PRIu32 ",\"next_sequence\":%" PRIu32 ","
+             "\"next_offset\":%" PRIu32 ",\"status\":\"ok\"}",
+             s_transfer_id, sequence, next_sequence, next_offset);
+    (void)websocket_send_text(msg);
+}
+
+static void writer_task(void *arg)
+{
+    (void)arg;
+    ota_ws_packet_t packet;
+
+    for (;;) {
+        if (xQueueReceive(s_queue, &packet, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+
+        if (!s_active || s_failed) {
+            continue;
+        }
+
+        const uint8_t *p = packet.bytes;
+        const uint8_t *payload = p + OTA_WS_HEADER_SIZE;
+        uint32_t sequence = read_be32(p + 12);
+        uint32_t offset = read_be32(p + 16);
+        uint16_t payload_len = read_be16(p + 20);
+
+        if (sequence != s_next_sequence || offset != s_next_offset ||
+            payload_len == 0 || payload_len > s_chunk_size ||
+            payload_len > s_image_size - s_next_offset) {
+            s_failed = true;
+            send_error("sequence_or_length");
+            continue;
+        }
+
+        esp_err_t err = esp_ota_write(s_ota_handle, payload, payload_len);
+        if (err != ESP_OK) {
+            s_failed = true;
+            ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+            send_error("flash_write");
+            continue;
+        }
+
+        if (mbedtls_sha256_update_ret(&s_sha, payload, payload_len) != 0) {
+            s_failed = true;
+            send_error("sha256_update");
+            continue;
+        }
+
+        s_next_sequence++;
+        s_next_offset += payload_len;
+        send_ack(sequence, s_next_sequence, s_next_offset);
+    }
+}
+
+bool ota_ws_is_active(void)
+{
+    return s_active;
+}
+
+void ota_ws_abort(void)
+{
+    if (s_ota_handle) {
+        esp_ota_abort(s_ota_handle);
+        s_ota_handle = 0;
+    }
+    if (s_sha_initialized) {
+        mbedtls_sha256_free(&s_sha);
+        s_sha_initialized = false;
+    }
+    if (s_queue) {
+        vQueueDelete(s_queue);
+        s_queue = NULL;
+    }
+    s_writer_task = NULL;
+    s_partition = NULL;
+    s_active = false;
+    s_failed = false;
+    s_transfer_id = 0;
+    s_image_size = 0;
+    s_chunk_size = 0;
+    s_next_sequence = 0;
+    s_next_offset = 0;
+    memset(s_expected_sha256, 0, sizeof(s_expected_sha256));
+}
+
+esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
+                       uint32_t chunk_size, const char *sha256_hex)
+{
+    if (s_active || !transfer_id || !image_size ||
+        chunk_size == 0 || chunk_size > OTA_WS_MAX_CHUNK ||
+        !sha256_hex || strlen(sha256_hex) != 64) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    ota_ws_abort();
+
+    s_partition = esp_ota_get_next_update_partition(NULL);
+    if (!s_partition || image_size > s_partition->size) {
+        ESP_LOGE(TAG, "Image does not fit OTA partition");
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    for (size_t i = 0; i < 64; ++i) {
+        char ch = sha256_hex[i];
+        if (!((ch >= '0' && ch <= '9') ||
+              (ch >= 'a' && ch <= 'f') ||
+              (ch >= 'A' && ch <= 'F'))) {
+            return ESP_ERR_INVALID_ARG;
+        }
+        s_expected_sha256[i] = (ch >= 'A' && ch <= 'F')
+                                   ? (char)(ch - 'A' + 'a') : ch;
+    }
+    s_expected_sha256[64] = '\0';
+
+    esp_err_t err = esp_ota_begin(s_partition, image_size, &s_ota_handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
+        s_ota_handle = 0;
+        return err;
+    }
+
+    mbedtls_sha256_init(&s_sha);
+    s_sha_initialized = true;
+    if (mbedtls_sha256_starts_ret(&s_sha, 0) != 0) {
+        ota_ws_abort();
+        return ESP_FAIL;
+    }
+
+    s_queue = xQueueCreate(1, sizeof(ota_ws_packet_t));
+    if (!s_queue) {
+        ota_ws_abort();
+        return ESP_ERR_NO_MEM;
+    }
+
+    s_transfer_id = transfer_id;
+    s_image_size = image_size;
+    s_chunk_size = chunk_size;
+    s_next_sequence = 0;
+    s_next_offset = 0;
+    s_failed = false;
+    s_active = true;
+
+    if (xTaskCreate(writer_task, "ota_ws_writer", OTA_WS_TASK_STACK,
+                    NULL, OTA_WS_TASK_PRIORITY, &s_writer_task) != pdPASS) {
+        ota_ws_abort();
+        return ESP_ERR_NO_MEM;
+    }
+
+    evt_log(EVT_OTA_START, 0, 0);
+    ESP_LOGW(TAG, "WSS OTA started: transfer=%" PRIu32 ", size=%" PRIu32
+                  ", chunk=%" PRIu32 ", partition=%s",
+             transfer_id, image_size, chunk_size, s_partition->label);
+    return ESP_OK;
+}
+
+esp_err_t ota_ws_receive_binary(const uint8_t *data, size_t len)
+{
+    if (!s_active || s_failed || !data || len < OTA_WS_HEADER_SIZE ||
+        len > OTA_WS_PACKET_SIZE) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (data[0] != OTA_WS_MAGIC_0 || data[1] != OTA_WS_MAGIC_1 ||
+        data[2] != OTA_WS_MAGIC_2 || data[3] != OTA_WS_MAGIC_3 ||
+        data[4] != OTA_WS_VERSION || data[5] != OTA_WS_TYPE_DATA ||
+        read_be16(data + 6) != 0 || read_be16(data + 22) != 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    uint32_t transfer_id = read_be32(data + 8);
+    uint16_t payload_len = read_be16(data + 20);
+    uint32_t expected_crc = read_be32(data + 24);
+
+    if (transfer_id != s_transfer_id ||
+        payload_len == 0 || payload_len > s_chunk_size ||
+        len != OTA_WS_HEADER_SIZE + payload_len ||
+        crc32_ieee(data + OTA_WS_HEADER_SIZE, payload_len) != expected_crc) {
+        send_error("frame_validation");
+        return ESP_ERR_INVALID_CRC;
+    }
+
+    ota_ws_packet_t packet;
+    packet.len = len;
+    memcpy(packet.bytes, data, len);
+
+    if (xQueueSend(s_queue, &packet, 0) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    return ESP_OK;
+}
+
+esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
+                        const char *sha256_hex)
+{
+    uint8_t digest[32];
+    char digest_hex[65];
+    static const char hex[] = "0123456789abcdef";
+
+    if (!s_active || s_failed || transfer_id != s_transfer_id ||
+        image_size != s_image_size || s_next_offset != s_image_size ||
+        !sha256_hex || strlen(sha256_hex) != 64 ||
+        strcasecmp(sha256_hex, s_expected_sha256) != 0) {
+        send_error("incomplete_or_metadata_mismatch");
+        ota_ws_abort();
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    if (mbedtls_sha256_finish_ret(&s_sha, digest) != 0) {
+        send_error("sha256_finish");
+        ota_ws_abort();
+        return ESP_FAIL;
+    }
+    for (size_t i = 0; i < sizeof(digest); ++i) {
+        digest_hex[i * 2] = hex[digest[i] >> 4];
+        digest_hex[i * 2 + 1] = hex[digest[i] & 0x0F];
+    }
+    digest_hex[64] = '\0';
+
+    if (strcmp(digest_hex, s_expected_sha256) != 0) {
+        send_error("sha256_mismatch");
+        ota_ws_abort();
+        return ESP_ERR_INVALID_CRC;
+    }
+
+    mbedtls_sha256_free(&s_sha);
+    s_sha_initialized = false;
+
+    esp_err_t err = esp_ota_end(s_ota_handle);
+    s_ota_handle = 0;
+    if (err != ESP_OK) {
+        send_error("image_validation");
+        ota_ws_abort();
+        return err;
+    }
+
+    err = esp_ota_set_boot_partition(s_partition);
+    if (err != ESP_OK) {
+        send_error("set_boot_partition");
+        ota_ws_abort();
+        return err;
+    }
+
+    char msg[192];
+    snprintf(msg, sizeof(msg),
+             "{\"command_type\":\"ota_ws_complete\","
+             "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
+             "\"size_bytes\":%" PRIu32 ",\"sha256\":\"%s\"}",
+             s_transfer_id, s_image_size, digest_hex);
+    (void)websocket_send_text(msg);
+
+    ESP_LOGW(TAG, "WSS OTA complete; rebooting");
+    evt_log(EVT_OTA_DONE, 0, 0);
+    evt_log_flush();
+    s_active = false;
+    vTaskDelay(pdMS_TO_TICKS(1200));
+    esp_restart();
+    return ESP_OK;
+}
