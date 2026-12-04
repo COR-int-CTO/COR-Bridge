@@ -17,6 +17,7 @@
 #include "ws_server.h"
 #include "gpio_manager.h"
 #include "ota_pull.h"
+#include "ota_ws.h"
 #include "event_log.h"
 #include "nvs_settings.h"
 #include "network_state.h"
@@ -52,6 +53,7 @@ typedef enum
     WS_MSG_MODBUS_TCP,
     WS_MSG_SETTINGS,
     WS_MSG_OTA,
+    WS_MSG_OTA_FINISH,
     WS_MSG_TRACEROUTE,
     WS_MSG_GET_EVENTS
 
@@ -183,6 +185,9 @@ static ws_message_type_t detect_message_type(cJSON *root)
 
         if (strcmp(type, "update_firmware") == 0) {
             return WS_MSG_OTA;
+        }
+        if (strcmp(type, "ota_ws_finish") == 0) {
+            return WS_MSG_OTA_FINISH;
         }
         if (strcmp(type, "traceroute") == 0) {
         return WS_MSG_TRACEROUTE;
@@ -525,6 +530,11 @@ bool websocket_process_message(const char *json)
         case WS_MSG_OTA:
 
             handled = handle_ota_update(root, ws_session_id);
+            break;
+
+        case WS_MSG_OTA_FINISH:
+
+            handled = handle_ota_ws_finish(root);
             break;
         case WS_MSG_GET_EVENTS:           
 
