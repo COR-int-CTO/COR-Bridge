@@ -284,10 +284,9 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     ota_ws_abort();
 
     if (strcmp(image_type, "filesystem") == 0) {
-        if (s_fs_phase_done && s_bundle_transfer_id != transfer_id) {
-            s_fs_phase_done = false;
-            s_bundle_transfer_id = 0;
-        }
+        /* A new filesystem phase invalidates any previously completed bundle phase. */
+        s_fs_phase_done = false;
+        s_bundle_transfer_id = transfer_id;
         s_partition = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
                                                 ESP_PARTITION_SUBTYPE_DATA_LITTLEFS,
                                                 "storage");
@@ -309,8 +308,6 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
             return erase_err;
         }
         s_image_type = OTA_WS_IMAGE_FILESYSTEM;
-        s_bundle_transfer_id = transfer_id;
-        s_fs_phase_done = false;
     } else {
         if (!s_fs_phase_done || s_bundle_transfer_id != transfer_id) {
             ESP_LOGE(TAG, "Firmware image must follow the filesystem image in the same bundle");
