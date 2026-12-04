@@ -25,6 +25,7 @@
 #include "web_server.h"
 #include "event_log.h"
 #include "ota_pull.h"
+#include "ota_ws.h"
 
  TickType_t last_ws_event_tick = 0; // последняя активность WebSocket
 
@@ -63,6 +64,10 @@ static const int MAX_DNS_ERRORS = 10;               // после 10 DNS-оши�
 char cloud_status_msg[32] = "Idle";   // статус по умолчанию
 char ws_rx_buf[512];
 static int ws_rx_len = 0;
+
+#define WS_OTA_FRAME_MAX (28 + 1024)
+static uint8_t s_ws_ota_frame[WS_OTA_FRAME_MAX];
+static bool s_ws_ota_frame_active = false;
 static bool s_sntp_logged = false;
 
 void websocket_reconnect_task(void *pvParameters);
@@ -202,6 +207,12 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "⚠️ WebSocket disconnected!");
+            if (ota_ws_session_pending()) {
+                ESP_LOGW(TAG, "Aborting interrupted WSS OTA and restoring LittleFS if needed");
+                s_ws_ota_frame_active = false;
+                ota_ws_abort();
+                websocket_enable_reconnect();
+            }
             evt_log(EVT_WS_DISCONNECTED, 0, 0);   
             ws_connected = false;
              gpio_set_net_led(false);
@@ -210,6 +221,12 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_ERROR:
             ESP_LOGE(TAG, "❌ WebSocket error!");
+            if (ota_ws_session_pending()) {
+                ESP_LOGW(TAG, "Aborting WSS OTA after transport error");
+                s_ws_ota_frame_active = false;
+                ota_ws_abort();
+                websocket_enable_reconnect();
+            }
              /* reason передаём код ошибки из data->error_handle */
             uint8_t ws_err_code = 0;
             if (data) {
@@ -226,13 +243,55 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             evt_mark_ws_rx();   
             if (!data->data_ptr || data->data_len <= 0) return;
 
-            // ─────── Разделение по типу ───────
-            if (data->op_code == 2)  {
-                evt_mark_heartbeat(); 
-                // Heartbeat / keepalive пакеты
-                ESP_LOGI(TAG, "💓 Heartbeat/Binary received, len=%d", data->data_len);
-                ESP_LOG_BUFFER_HEX(TAG, data->data_ptr, data->data_len);
-                break;  // не парсим дальше
+            // Binary frames are OTA data only while the new WSS transport is active.
+            if (ota_ws_is_active() &&
+                (data->op_code == 2 || s_ws_ota_frame_active)) {
+
+                if (data->payload_len <= 0 ||
+                    data->payload_len > WS_OTA_FRAME_MAX ||
+                    data->payload_offset < 0 ||
+                    data->payload_offset + data->data_len > data->payload_len) {
+                    ESP_LOGE(TAG, "Invalid fragmented WSS OTA frame bounds");
+                    s_ws_ota_frame_active = false;
+                    ota_ws_abort();
+                    websocket_enable_reconnect();
+                    break;
+                }
+
+                if (data->op_code == 2) {
+                    s_ws_ota_frame_active = true;
+                    memset(s_ws_ota_frame, 0, sizeof(s_ws_ota_frame));
+                }
+
+                memcpy(s_ws_ota_frame + data->payload_offset,
+                       data->data_ptr, data->data_len);
+
+                if (data->fin) {
+                    if (data->payload_offset + data->data_len != data->payload_len) {
+                        ESP_LOGE(TAG, "Incomplete final WSS OTA fragment");
+                        s_ws_ota_frame_active = false;
+                        ota_ws_abort();
+                        websocket_enable_reconnect();
+                        break;
+                    }
+
+                    esp_err_t ota_err = ota_ws_receive_binary(
+                        s_ws_ota_frame, (size_t)data->payload_len);
+                    s_ws_ota_frame_active = false;
+                    if (ota_err != ESP_OK) {
+                        ESP_LOGE(TAG, "WSS OTA frame rejected: %s",
+                                 esp_err_to_name(ota_err));
+                        ota_ws_abort();
+                        websocket_enable_reconnect();
+                    }
+                }
+                break;
+            }
+
+            if (data->op_code == 2) {
+                evt_mark_heartbeat();
+                ESP_LOGI(TAG, "Binary/heartbeat received outside OTA, len=%d", data->data_len);
+                break;
             }
 
             if (data->op_code == 1) {
