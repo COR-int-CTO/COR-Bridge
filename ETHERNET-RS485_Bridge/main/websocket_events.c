@@ -55,6 +55,7 @@ typedef enum
     WS_MSG_OTA,
     WS_MSG_OTA_FINISH,
     WS_MSG_OTA_ABORT,
+    WS_MSG_OTA_START_ATTEMPT,
     WS_MSG_TRACEROUTE,
     WS_MSG_GET_EVENTS
 
@@ -71,6 +72,7 @@ static bool handle_traceroute(cJSON *root);
 static bool handle_ota_update(cJSON *root, const char *session_id);
 static bool handle_ota_ws_finish(cJSON *root);
 static bool handle_ota_ws_abort(cJSON *root);
+static bool handle_ota_ws_start_attempt(cJSON *root);
 static bool handle_get_events(cJSON *root);
 
 static inline uint32_t ticks_to_ms(uint32_t ticks)
@@ -109,6 +111,9 @@ static ws_message_type_t detect_message_type(cJSON *root)
         }
         if (strcmp(type, "ota_ws_abort") == 0) {
             return WS_MSG_OTA_ABORT;
+        }
+        if (strcmp(type, "ota_ws_start_attempt") == 0) {
+            return WS_MSG_OTA_START_ATTEMPT;
         }
         if (strcmp(type, "traceroute") == 0) {
         return WS_MSG_TRACEROUTE;
@@ -461,6 +466,12 @@ bool websocket_process_message(const char *json)
 
             handled = handle_ota_ws_abort(root);
             break;
+
+        case WS_MSG_OTA_START_ATTEMPT:
+
+            handled = handle_ota_ws_start_attempt(root);
+            break;
+
         case WS_MSG_GET_EVENTS:           
 
             handled = handle_get_events(root);
@@ -1254,6 +1265,54 @@ static bool handle_ota_ws_finish(cJSON *root)
         ESP_LOGE(TAG, "WSS OTA finish failed: %s", esp_err_to_name(err));
     }
     return true;
+}
+
+
+static bool handle_ota_ws_start_attempt(cJSON *root)
+{
+    cJSON *request_id = cJSON_GetObjectItemCaseSensitive(root, "request_id");
+    cJSON *filename = cJSON_GetObjectItemCaseSensitive(root, "filename");
+    cJSON *model_id = cJSON_GetObjectItemCaseSensitive(root, "model_id");
+
+    if (!cJSON_IsString(request_id) || !request_id->valuestring ||
+        request_id->valuestring[0] == '\\0') {
+        ESP_LOGW(TAG, "OTA start-attempt notification has no valid request_id");
+        return true;
+    }
+
+    ESP_LOGW(TAG, "OTA attempt notification received: request_id=%s filename=%s model_id=%d",
+             request_id->valuestring,
+             cJSON_IsString(filename) && filename->valuestring ? filename->valuestring : "<unknown>",
+             cJSON_IsNumber(model_id) ? model_id->valueint : -1);
+
+    cJSON *ack = cJSON_CreateObject();
+    if (!ack) {
+        ESP_LOGE(TAG, "Failed to allocate OTA start-attempt ACK");
+        return false;
+    }
+
+    cJSON_AddStringToObject(ack, "command_type", "ota_ws_start_ack");
+    cJSON_AddStringToObject(ack, "request_id", request_id->valuestring);
+    cJSON_AddStringToObject(ack, "status", "received");
+
+    char *ack_json = cJSON_PrintUnformatted(ack);
+    cJSON_Delete(ack);
+    if (!ack_json) {
+        ESP_LOGE(TAG, "Failed to serialize OTA start-attempt ACK");
+        return false;
+    }
+
+    bool sent = websocket_send_text(ack_json);
+    if (sent) {
+        ESP_LOGI(TAG, "OTA start-attempt ACK sent: request_id=%s",
+                 request_id->valuestring);
+    } else {
+        ESP_LOGW(TAG, "Failed to send OTA start-attempt ACK: request_id=%s",
+                 request_id->valuestring);
+    }
+
+    free(ack_json);
+    return sent;
 }
 
 
