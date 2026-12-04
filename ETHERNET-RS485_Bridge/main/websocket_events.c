@@ -1262,7 +1262,7 @@ static bool handle_ota_ws_abort(cJSON *root)
     (void)root;
     ota_ws_abort();
     websocket_enable_reconnect();
-    websocket_send_text("{\\"command_type\\":\\"ota_ws_aborted\\",\\"protocol_version\\":1}");
+    websocket_send_text("{\"command_type\":\"ota_ws_aborted\",\"protocol_version\":1}");
     ESP_LOGW(TAG, "WSS OTA aborted by server");
     return true;
 }
