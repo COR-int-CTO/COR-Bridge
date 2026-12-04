@@ -17,14 +17,10 @@
 #define OTA_CHUNK_SIZE 4096
 
 /*
- * The web UI sends OTA payloads in 1024-byte chunks. The multipart envelope
- * (metadata + boundary + headers) fits in this bounded buffer.
- *
- * ESP-IDF HTTP server dispatches URI handlers on its single server task, so
- * this buffer is not concurrently used by another /ota handler.
+ * The web UI sends OTA payloads in 1024-byte chunks. Keep the complete
+ * multipart request bounded to avoid large transient allocations.
  */
 #define OTA_HTTP_BODY_MAX 2048
-static char ota_http_body[OTA_HTTP_BODY_MAX];
 
 static const char *TAG = "OTA";
 
@@ -95,18 +91,21 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     }
 
     /*
-     * Use bounded static storage instead of malloc(req->content_len):
-     * OTA upload no longer creates a variable-size heap allocation or
-     * contributes to heap fragmentation.
+     * Allocate only for the duration of this request. The strict size cap
+     * prevents large allocations while avoiding a permanent DRAM reservation.
      */
-    char *buffer = ota_http_body;
-    memset(buffer, 0, sizeof(ota_http_body));
+    char *buffer = malloc((size_t)req->content_len);
+    if (!buffer) {
+        httpd_resp_send_err(req, 500, "No memory");
+        return ESP_FAIL;
+    }
 
     int total_read = 0;
     while (total_read < req->content_len) {
         int r = httpd_req_recv(req, buffer + total_read, req->content_len - total_read);
         if (r <= 0) {
             
+            free(buffer);
             httpd_resp_send_err(req, 500, "Read error");
             return ESP_FAIL;
         }
@@ -148,7 +147,9 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
 
     if (!total_ptr || !chunk_ptr || !file_ptr) {
         httpd_resp_send_err(req, 400, "Bad multipart");
-         free(boundary_value); free(boundary_marker);
+        free(buffer);
+        free(boundary_value);
+        free(boundary_marker);
         return ESP_FAIL;
     }
 
@@ -174,7 +175,9 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
       if (chunk_number == 1) {
         if (!check_token(req)) {
             httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-            
+            free(buffer);
+            free(boundary_value);
+            free(boundary_marker);
             return ESP_FAIL;
         }
     }
@@ -183,7 +186,9 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     if (ota_started && total_received > 0 && chunk_number == 1) {
         ESP_LOGW(TAG, "Duplicate chunk 1 ignored (OTA already active)");
         httpd_resp_send(req, "Chunk ignored", -1);
-         free(boundary_value); free(boundary_marker);
+        free(buffer);
+        free(boundary_value);
+        free(boundary_marker);
         return ESP_OK;
     }
 
@@ -191,7 +196,9 @@ esp_err_t ota_post_handler(httpd_req_t *req) {
     char *data_start = strstr(file_ptr, "\r\n\r\n");
     if (!data_start) {
         httpd_resp_send_err(req, 400, "No binary marker");
-         free(boundary_value); free(boundary_marker);
+        free(buffer);
+        free(boundary_value);
+        free(boundary_marker);
         return ESP_FAIL;
     }
     data_start += 4;
@@ -395,7 +402,9 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
         ESP_LOGE(TAG, "MD5 MISMATCH %s != %s", md5_client, md5_calc);
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_send(req, "MD5 MISMATCH", -1);
-         free(boundary_value); free(boundary_marker);
+        free(buffer);
+        free(boundary_value);
+        free(boundary_marker);
         return ESP_FAIL;
     }
 
@@ -408,7 +417,9 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
         ESP_LOGI(TAG, "✅ OTA finalize...");
         if (!check_token(req)) {
             httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, "Unauthorized");
-            
+            free(buffer);
+            free(boundary_value);
+            free(boundary_marker);
             return ESP_FAIL;
         }
         esp_err_t err = esp_ota_end(ota_handle);
@@ -466,7 +477,7 @@ if (ota_phase == OTA_PHASE_FW && remaining > 0) {
     cleanup:
     ota_cleanup();
 
-    if (buffer) 
+    free(buffer);
     if (boundary_value) free(boundary_value);
     if (boundary_marker) free(boundary_marker);
 
