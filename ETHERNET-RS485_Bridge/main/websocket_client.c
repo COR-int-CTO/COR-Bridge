@@ -233,7 +233,7 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
             // Binary frames are OTA data only while the new WSS transport is active.
             if (ota_ws_is_active() &&
-                (data->op_code == 2 || s_ws_ota_frame_active || data->op_code == 0)) {
+                (data->op_code == 2 || s_ws_ota_frame_active)) {
 
                 if (data->payload_len <= 0 ||
                     data->payload_len > WS_OTA_FRAME_MAX ||
