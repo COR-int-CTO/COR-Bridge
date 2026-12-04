@@ -65,14 +65,98 @@ static bool handle_pi30_data(cJSON *root);
 static bool handle_mtcp_data(cJSON *root);
 static bool handle_msg_data(cJSON *root);
 static bool handle_traceroute(cJSON *root);
-static bool handle_ota_update(cJSON *root, const char *session_id);
-static bool handle_get_events(cJSON *root);
-
-static inline uint32_t ticks_to_ms(uint32_t ticks)
+static bool handle_ota_update(cJSON *root, const char *session_id)
 {
-    return ticks * portTICK_PERIOD_MS;
+    (void)session_id;
+    cJSON *transport = cJSON_GetObjectItemCaseSensitive(root, "transport");
+
+    if (cJSON_IsString(transport) &&
+        strcmp(transport->valuestring, "websocket") == 0) {
+        cJSON *version = cJSON_GetObjectItemCaseSensitive(root, "protocol_version");
+        cJSON *transfer = cJSON_GetObjectItemCaseSensitive(root, "transfer_id");
+        cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size_bytes");
+        cJSON *chunk = cJSON_GetObjectItemCaseSensitive(root, "chunk_size");
+        cJSON *image = cJSON_GetObjectItemCaseSensitive(root, "image_type");
+        cJSON *sha = cJSON_GetObjectItemCaseSensitive(root, "sha256");
+
+        if (!cJSON_IsNumber(version) || version->valueint != 1 ||
+            !cJSON_IsNumber(transfer) || transfer->valuedouble <= 0 ||
+            transfer->valuedouble > 4294967295.0 ||
+            !cJSON_IsNumber(size) || size->valuedouble <= 0 ||
+            size->valuedouble > 4294967295.0 ||
+            !cJSON_IsNumber(chunk) || chunk->valueint <= 0 ||
+            chunk->valueint > 1024 ||
+            !cJSON_IsString(image) || strcmp(image->valuestring, "firmware") != 0 ||
+            !cJSON_IsString(sha) || !sha->valuestring) {
+            websocket_send_text("{\"command_type\":\"ota_ws_error\",\"reason\":\"invalid_start_metadata\"}");
+            return true;
+        }
+
+        websocket_disable_reconnect();
+        esp_err_t err = ota_ws_start((uint32_t)transfer->valuedouble,
+                                     (uint32_t)size->valuedouble,
+                                     (uint32_t)chunk->valueint,
+                                     sha->valuestring);
+        if (err != ESP_OK) {
+            websocket_enable_reconnect();
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                     "{\"command_type\":\"ota_ws_error\",\"reason\":\"start_failed\",\"error\":%d}",
+                     (int)err);
+            websocket_send_text(msg);
+        }
+        return true;
+    }
+
+    /* Legacy HTTPS OTA path remains unchanged for old server commands. */
+    cJSON *url_item = cJSON_GetObjectItem(root, "firmware_url");
+    if (!cJSON_IsString(url_item) || !url_item->valuestring) {
+        ESP_LOGE(TAG, "firmware_url missing and WebSocket transport not selected");
+        return true;
+    }
+
+    const char *firmware_url = url_item->valuestring;
+    ESP_LOGW(TAG, "Legacy OTA pull from: %s", firmware_url);
+    websocket_disable_reconnect();
+    char *url_copy = strdup(firmware_url);
+    if (!url_copy) {
+        ESP_LOGE(TAG, "Failed to allocate OTA URL");
+        websocket_enable_reconnect();
+        return true;
+    }
+
+    BaseType_t ret = xTaskCreatePinnedToCore(ota_task, "ota_task", 8192,
+                                             url_copy, 5, NULL, 1);
+    if (ret != pdPASS) {
+        ESP_LOGE(TAG, "Failed to create OTA task");
+        free(url_copy);
+        websocket_enable_reconnect();
+    }
+    return true;
 }
 
+static bool handle_ota_ws_finish(cJSON *root)
+{
+    cJSON *transfer = cJSON_GetObjectItemCaseSensitive(root, "transfer_id");
+    cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "size_bytes");
+    cJSON *sha = cJSON_GetObjectItemCaseSensitive(root, "sha256");
+
+    if (!cJSON_IsNumber(transfer) || !cJSON_IsNumber(size) ||
+        !cJSON_IsString(sha) || !sha->valuestring) {
+        websocket_send_text("{\"command_type\":\"ota_ws_error\",\"reason\":\"invalid_finish_metadata\"}");
+        return true;
+    }
+
+    esp_err_t err = ota_ws_finish((uint32_t)transfer->valuedouble,
+                                  (uint32_t)size->valuedouble,
+                                  sha->valuestring);
+    if (err != ESP_OK) {
+        ota_ws_abort();
+        websocket_enable_reconnect();
+        ESP_LOGE(TAG, "WSS OTA finish failed: %s", esp_err_to_name(err));
+    }
+    return true;
+}
 
 static ws_message_type_t detect_message_type(cJSON *root)
 {
