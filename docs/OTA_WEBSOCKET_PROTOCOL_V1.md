@@ -36,8 +36,8 @@ The server validates both lengths against the exact package size and computes a 
   "protocol_version": 1,
   "transfer_id": 305419896,
   "image_type": "filesystem",
-  "filename": "firmware.bin",
-  "size_bytes": 1339264,
+  "filename": "FW_LNK_release.bin",
+  "size_bytes": 917504,
   "chunk_size": 1024,
   "sha256": "<64 lowercase hexadecimal characters>"
 }
