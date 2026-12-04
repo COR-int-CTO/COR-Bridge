@@ -100,7 +100,7 @@ It then sends ota_ws_complete and reboots.
 The device sends ota_ws_error on validation, sequence, Flash or digest errors and aborts
 the in-progress OTA handle. The current boot partition is not changed on failure.
 
-Legacy commands containing firmware_url and no transport: websocket continue to use
+Legacy commands containing firmware_url without transport=websocket continue to use
 the existing HTTPS pull task and ota_pull.c unchanged.
 
 ## Server implementation requirements
