@@ -1192,6 +1192,8 @@ static bool handle_ota_update(cJSON *root, const char *session_id)
         cJSON *chunk = cJSON_GetObjectItemCaseSensitive(root, "chunk_size");
         cJSON *image = cJSON_GetObjectItemCaseSensitive(root, "image_type");
         cJSON *sha = cJSON_GetObjectItemCaseSensitive(root, "sha256");
+        cJSON *filesystem_only_item = cJSON_GetObjectItemCaseSensitive(root, "filesystem_only");
+        bool filesystem_only = cJSON_IsTrue(filesystem_only_item);
 
         if (!cJSON_IsNumber(version) || version->valueint != 1 ||
             !cJSON_IsNumber(transfer) || transfer->valuedouble <= 0 ||
@@ -1213,7 +1215,8 @@ static bool handle_ota_update(cJSON *root, const char *session_id)
                                      (uint32_t)size->valuedouble,
                                      (uint32_t)chunk->valueint,
                                      sha->valuestring,
-                                     image->valuestring);
+                                     image->valuestring,
+                                     filesystem_only);
         if (err != ESP_OK) {
             websocket_enable_reconnect();
             char msg[160];
