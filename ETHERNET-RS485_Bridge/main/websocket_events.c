@@ -56,6 +56,7 @@ typedef enum
     WS_MSG_OTA_FINISH,
     WS_MSG_OTA_ABORT,
     WS_MSG_OTA_START_ATTEMPT,
+    WS_MSG_OTA_PROBE,
     WS_MSG_TRACEROUTE,
     WS_MSG_GET_EVENTS
 
@@ -73,6 +74,7 @@ static bool handle_ota_update(cJSON *root, const char *session_id);
 static bool handle_ota_ws_finish(cJSON *root);
 static bool handle_ota_ws_abort(cJSON *root);
 static bool handle_ota_ws_start_attempt(cJSON *root);
+static bool handle_ota_ws_probe(cJSON *root);
 static bool handle_get_events(cJSON *root);
 
 static inline uint32_t ticks_to_ms(uint32_t ticks)
@@ -114,6 +116,9 @@ static ws_message_type_t detect_message_type(cJSON *root)
         }
         if (strcmp(type, "ota_ws_start_attempt") == 0) {
             return WS_MSG_OTA_START_ATTEMPT;
+        }
+        if (strcmp(type, "ota_ws_probe") == 0) {
+            return WS_MSG_OTA_PROBE;
         }
         if (strcmp(type, "traceroute") == 0) {
         return WS_MSG_TRACEROUTE;
@@ -470,6 +475,9 @@ bool websocket_process_message(const char *json)
         case WS_MSG_OTA_START_ATTEMPT:
 
             handled = handle_ota_ws_start_attempt(root);
+            break;
+        case WS_MSG_OTA_PROBE:
+            handled = handle_ota_ws_probe(root);
             break;
 
         case WS_MSG_GET_EVENTS:           
@@ -1328,3 +1336,30 @@ static bool handle_ota_ws_abort(cJSON *root)
 
 
 
+
+
+static bool handle_ota_ws_probe(cJSON *root)
+{
+    cJSON *version = cJSON_GetObjectItemCaseSensitive(root, "protocol_version");
+    cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "filesystem_size");
+    if (!cJSON_IsNumber(version) || version->valueint != 1 ||
+        !cJSON_IsNumber(size) || size->valuedouble <= 0 ||
+        size->valuedouble > 0xFFFFFFFFu) {
+        websocket_send_text("{\"command_type\":\"ota_ws_error\",\"reason\":\"invalid_probe_metadata\"}");
+        return true;
+    }
+
+    esp_err_t err = ota_ws_probe((uint32_t)size->valuedouble);
+    char msg[160];
+    if (err == ESP_OK) {
+        snprintf(msg, sizeof(msg),
+                 "{\"command_type\":\"ota_ws_probe_ready\",\"protocol_version\":1,\"filesystem_size\":%" PRIu32 "}",
+                 (uint32_t)size->valuedouble);
+    } else {
+        snprintf(msg, sizeof(msg),
+                 "{\"command_type\":\"ota_ws_error\",\"reason\":\"filesystem_not_ready\",\"error\":%d}",
+                 (int)err);
+    }
+    websocket_send_text(msg);
+    return true;
+}
