@@ -112,7 +112,7 @@ static bool send_ack(uint32_t sequence, uint32_t next_sequence,
              "\"sequence\":%" PRIu32 ",\"next_sequence\":%" PRIu32 ","
              "\"next_offset\":%" PRIu32 ",\"status\":\"ok\"}",
              s_transfer_id, sequence, next_sequence, next_offset);
-    (void)send_control_json(msg);
+    return send_control_json(msg);
 }
 
 static void writer_task(void *arg)
