@@ -27,7 +27,7 @@
 #define OTA_WS_HEADER_SIZE 28
 #define OTA_WS_MAX_CHUNK 1024
 #define OTA_WS_PACKET_SIZE (OTA_WS_HEADER_SIZE + OTA_WS_MAX_CHUNK)
-#define OTA_WS_TASK_STACK 4096
+#define OTA_WS_TASK_STACK 5120
 #define OTA_WS_TASK_PRIORITY 5
 #define OTA_WS_FLASH_SECTOR_SIZE 4096U
 
@@ -40,6 +40,8 @@ typedef struct {
 
 static QueueHandle_t s_queue;
 static TaskHandle_t s_writer_task;
+/* The 1052-byte packet lives in static RAM, not on the writer task stack. */
+static ota_ws_packet_t s_writer_packet;
 #define OTA_WS_IMAGE_FIRMWARE 0
 #define OTA_WS_IMAGE_FILESYSTEM 1
 static const esp_partition_t *s_partition;
@@ -180,8 +182,6 @@ static bool send_ack(uint32_t sequence, uint32_t next_sequence,
 static void writer_task(void *arg)
 {
     (void)arg;
-    ota_ws_packet_t packet;
-
     for (;;) {
         if (s_ready_pending) {
             if (send_control_json(s_ready_msg)) {
@@ -192,10 +192,10 @@ static void writer_task(void *arg)
             }
         }
 
-        if (xQueueReceive(s_queue, &packet, portMAX_DELAY) != pdTRUE) {
+        if (xQueueReceive(s_queue, &s_writer_packet, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (packet.len == 0) {
+        if (s_writer_packet.len == 0) {
             continue;
         }
 
@@ -203,7 +203,7 @@ static void writer_task(void *arg)
             continue;
         }
 
-        const uint8_t *p = packet.bytes;
+        const uint8_t *p = s_writer_packet.bytes;
         const uint8_t *payload = p + OTA_WS_HEADER_SIZE;
         uint32_t sequence = read_be32(p + 12);
         uint32_t offset = read_be32(p + 16);
