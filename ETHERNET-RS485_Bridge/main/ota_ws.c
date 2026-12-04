@@ -533,9 +533,11 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             ota_ws_abort();
             return ESP_FAIL;
         }
-        ESP_LOGW(TAG, filesystem_only_completed
-                      ? "LittleFS-only image verified and remounted"
-                      : "LittleFS image written and remounted; waiting for firmware image");
+        if (filesystem_only_completed) {
+            ESP_LOGW(TAG, "LittleFS-only image verified and remounted");
+        } else {
+            ESP_LOGW(TAG, "LittleFS image written and remounted; waiting for firmware image");
+        }
         return ESP_OK;
     }
 
