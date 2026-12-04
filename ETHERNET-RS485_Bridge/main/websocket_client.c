@@ -207,6 +207,12 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "⚠️ WebSocket disconnected!");
+            if (ota_ws_is_active()) {
+                ESP_LOGW(TAG, "Aborting interrupted WSS OTA and restoring LittleFS if needed");
+                s_ws_ota_frame_active = false;
+                ota_ws_abort();
+                websocket_enable_reconnect();
+            }
             evt_log(EVT_WS_DISCONNECTED, 0, 0);   
             ws_connected = false;
              gpio_set_net_led(false);
@@ -215,6 +221,12 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
         case WEBSOCKET_EVENT_ERROR:
             ESP_LOGE(TAG, "❌ WebSocket error!");
+            if (ota_ws_is_active()) {
+                ESP_LOGW(TAG, "Aborting WSS OTA after transport error");
+                s_ws_ota_frame_active = false;
+                ota_ws_abort();
+                websocket_enable_reconnect();
+            }
              /* reason передаём код ошибки из data->error_handle */
             uint8_t ws_err_code = 0;
             if (data) {

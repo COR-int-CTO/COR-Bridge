@@ -11,6 +11,7 @@
 #include "esp_partition.h"
 #include "esp_system.h"
 #include "esp_littlefs.h"
+#include "littlefs_manager.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -60,28 +61,6 @@ static uint32_t s_next_offset;
 static char s_expected_sha256[65];
 static volatile bool s_ready_pending;
 static char s_ready_msg[160];
-
-static esp_err_t ota_ws_remount_littlefs(void)
-{
-    esp_vfs_littlefs_conf_t conf = {
-        .base_path = "/littlefs",
-        .partition_label = "storage",
-        .format_if_mount_failed = false,
-        .dont_mount = false,
-    };
-    esp_err_t err = esp_vfs_littlefs_register(&conf);
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    size_t total = 0;
-    size_t used = 0;
-    err = esp_littlefs_info("storage", &total, &used);
-    if (err != ESP_OK) {
-        (void)esp_vfs_littlefs_unregister("storage");
-    }
-    return err;
-}
 
 static uint16_t read_be16(const uint8_t *p)
 {
@@ -230,7 +209,7 @@ void ota_ws_abort(void)
         s_sha_initialized = false;
     }
     if (s_fs_unmounted) {
-        esp_err_t mount_err = ota_ws_remount_littlefs();
+        esp_err_t mount_err = littlefs_init();
         if (mount_err == ESP_OK) {
             s_fs_unmounted = false;
             ESP_LOGW(TAG, "LittleFS remounted after OTA abort");
@@ -263,16 +242,6 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
         !sha256_hex || strlen(sha256_hex) != 64 || !image_type ||
         (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0)) {
         return ESP_ERR_INVALID_ARG;
-    }
-
-    /* Validate the digest string before any destructive filesystem operation. */
-    for (size_t i = 0; i < 64; ++i) {
-        char ch = sha256_hex[i];
-        if (!((ch >= '0' && ch <= '9') ||
-              (ch >= 'a' && ch <= 'f') ||
-              (ch >= 'A' && ch <= 'F'))) {
-            return ESP_ERR_INVALID_ARG;
-        }
     }
 
     ota_ws_abort();
@@ -320,6 +289,11 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
 
     for (size_t i = 0; i < 64; ++i) {
         char ch = sha256_hex[i];
+        if (!((ch >= '0' && ch <= '9') ||
+              (ch >= 'a' && ch <= 'f') ||
+              (ch >= 'A' && ch <= 'F'))) {
+            return ESP_ERR_INVALID_ARG;
+        }
         s_expected_sha256[i] = (ch >= 'A' && ch <= 'F')
                                    ? (char)(ch - 'A' + 'a') : ch;
     }
@@ -466,8 +440,9 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
         s_active = false;
         s_next_offset = 0;
         s_next_sequence = 0;
+        s_fs_phase_done = true;
         if (s_fs_unmounted) {
-            esp_err_t mount_err = ota_ws_remount_littlefs();
+            esp_err_t mount_err = littlefs_init();
             if (mount_err != ESP_OK) {
                 send_error("littlefs_remount");
                 ota_ws_abort();
@@ -475,7 +450,6 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             }
             s_fs_unmounted = false;
         }
-        s_fs_phase_done = true;
         if (!send_control_json(msg)) {
             ota_ws_abort();
             return ESP_FAIL;
