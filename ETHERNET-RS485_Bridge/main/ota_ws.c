@@ -99,7 +99,7 @@ static void send_error(const char *reason)
              "{\"command_type\":\"ota_ws_error\","
              "\"protocol_version\":1,\"transfer_id\":%" PRIu32 ","
              "\"reason\":\"%s\"}", s_transfer_id, reason);
-    (void)send_control_json(msg);
+    (void)websocket_send_text(msg);
 }
 
 static void send_ack(uint32_t sequence, uint32_t next_sequence,
@@ -121,7 +121,19 @@ static void writer_task(void *arg)
     ota_ws_packet_t packet;
 
     for (;;) {
+        if (s_ready_pending) {
+            if (send_control_json(s_ready_msg)) {
+                s_ready_pending = false;
+            } else {
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
+            }
+        }
+
         if (xQueueReceive(s_queue, &packet, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        if (packet.len == 0) {
             continue;
         }
 
