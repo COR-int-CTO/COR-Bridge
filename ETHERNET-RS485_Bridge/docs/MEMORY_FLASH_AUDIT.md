@@ -96,7 +96,7 @@ LittleFS image source is `main/data`; tracked assets include background.jpg (~12
 
 - `main.c` logs account login/password, Wi-Fi SSIDs/passwords and session tokens. Remove secrets from production logs and redact identifiers where possible. This does not materially reduce RAM, but it is an important release-hardening correction.
 - The OTA multipart handler has repeated cleanup paths and dynamically allocated boundary strings. Refactor to one cleanup path after the streaming parser is covered by tests.
-- `sdkconfig.defaults` currently says Wi-Fi is disabled, while the checked-in `sdkconfig` enables it and runtime code initializes Wi-Fi. Reconcile defaults with intended product modes to make clean builds reproducible.
+- `sdkconfig.defaults` contained the legacy/incorrect symbol `CONFIG_ESP32_WIFI_ENABLED=n`, while the checked-in `sdkconfig` uses `CONFIG_ESP_WIFI_ENABLED=y` and runtime code initializes Wi-Fi. The defaults are now aligned to Wi-Fi enabled. The defaults also differed from the checked-in configuration on FreeRTOS tick rate (100 vs 1000 Hz) and lwIP socket count (10 vs 16); this branch aligns those values to the current generated configuration so clean builds do not silently change runtime behavior. These are consistency fixes, not memory reductions.
 
 ## 4. Recommended implementation order
 
