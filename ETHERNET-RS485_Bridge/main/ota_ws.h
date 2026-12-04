@@ -2,6 +2,7 @@
 
 #include "esp_err.h"
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 /* COR OTA over the existing WebSocket transport, protocol v1. */
