@@ -64,6 +64,15 @@ static char s_expected_sha256[65];
 static volatile bool s_ready_pending;
 static char s_ready_msg[160];
 
+static void ota_ws_log_memory(const char *phase)
+{
+    size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "OTA memory [%s]: free=%u min=%u largest=%u",
+             phase, (unsigned)free_now, (unsigned)min_free, (unsigned)largest);
+}
+
 esp_err_t ota_ws_probe(uint32_t image_size)
 {
     if (s_active || s_fs_unmounted || image_size == 0) {
@@ -423,6 +432,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     ESP_LOGW(TAG, "WSS OTA started: type=%s transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
              image_type, transfer_id, image_size, chunk_size, s_partition->label);
+    ota_ws_log_memory("image_start");
     return ESP_OK;
 }
 
@@ -497,6 +507,7 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
 
     mbedtls_sha256_free(&s_sha);
     s_sha_initialized = false;
+    ota_ws_log_memory("image_verified");
 
     if (s_image_type == OTA_WS_IMAGE_FILESYSTEM) {
         bool filesystem_only_completed = s_filesystem_only;
