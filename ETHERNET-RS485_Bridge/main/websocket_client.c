@@ -232,13 +232,8 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             if (!data->data_ptr || data->data_len <= 0) return;
 
             // Binary frames are OTA data only while the new WSS transport is active.
-            if (data->op_code == 2 || s_ws_ota_frame_active || data->op_code == 0) {
-                if (!ota_ws_is_active()) {
-                    s_ws_ota_frame_active = false;
-                    evt_mark_heartbeat();
-                    ESP_LOGI(TAG, "Binary/heartbeat received outside OTA, len=%d", data->data_len);
-                    break;
-                }
+            if (ota_ws_is_active() &&
+                (data->op_code == 2 || s_ws_ota_frame_active || data->op_code == 0)) {
 
                 if (data->payload_len <= 0 ||
                     data->payload_len > WS_OTA_FRAME_MAX ||
@@ -278,6 +273,12 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                         websocket_enable_reconnect();
                     }
                 }
+                break;
+            }
+
+            if (data->op_code == 2) {
+                evt_mark_heartbeat();
+                ESP_LOGI(TAG, "Binary/heartbeat received outside OTA, len=%d", data->data_len);
                 break;
             }
 
