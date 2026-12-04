@@ -1275,7 +1275,7 @@ static bool handle_ota_ws_start_attempt(cJSON *root)
     cJSON *model_id = cJSON_GetObjectItemCaseSensitive(root, "model_id");
 
     if (!cJSON_IsString(request_id) || !request_id->valuestring ||
-        request_id->valuestring[0] == '\\0') {
+        request_id->valuestring[0] == '\0') {
         ESP_LOGW(TAG, "OTA start-attempt notification has no valid request_id");
         return true;
     }
