@@ -225,6 +225,9 @@ static bool send_ack(uint32_t sequence, uint32_t next_sequence,
     return send_control_json(msg);
 }
 
+/* Предварительное объявление: writer_task использует функцию до её определения. */
+static void ota_ws_abort_internal(void);
+
 static void writer_task(void *arg)
 {
     (void)arg;
