@@ -32,12 +32,12 @@ static uint32_t last_pi30_tick   = 0;
 extern char ws_session_id[128];
 extern char ws_rx_buf[512];
 extern char cloud_status_msg[32];
-extern bool ws_connected;
 extern bool diagnostics_active;
 
 static inline uint32_t ticks_to_ms(uint32_t ticks);
 extern int hex_to_bytes(const char *in, uint8_t *out, int max_len);
 extern bool websocket_send_text(const char *msg);
+extern bool websocket_send_text_owned(char *msg);
 extern void websocket_disable_reconnect(void);
 extern void websocket_enable_reconnect(void);
 
@@ -1174,8 +1174,9 @@ static bool handle_get_events(cJSON *root)
         websocket_send_text("{\"command_type\":\"event_log\",\"error\":\"oom\"}");
         return true;
     }
-    websocket_send_text(json);
-    free(json);
+    if (!websocket_send_text_owned(json)) {
+        free(json);
+    }
     return true;
 }
 
@@ -1313,12 +1314,12 @@ static bool handle_ota_ws_start_attempt(cJSON *root)
         return false;
     }
 
-    bool sent = websocket_send_text(ack_json);
+    bool sent = (websocket_client_send_priority(ack_json) == ESP_OK);
     if (sent) {
-        ESP_LOGI(TAG, "OTA start-attempt ACK sent: request_id=%s",
+        ESP_LOGI(TAG, "OTA start-attempt ACK queued in priority lane: request_id=%s",
                  request_id->valuestring);
     } else {
-        ESP_LOGW(TAG, "Failed to send OTA start-attempt ACK: request_id=%s",
+        ESP_LOGW(TAG, "Failed to queue priority OTA start-attempt ACK: request_id=%s",
                  request_id->valuestring);
     }
 
