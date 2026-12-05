@@ -55,6 +55,7 @@ void bytes_to_hex(const uint8_t *data, int len, char *out, int out_size);
 void get_time_iso(char *buf, size_t len);
 
 
+ esp_websocket_client_handle_t client = NULL;
 static const char *TAG = "websocket_client";
 
 /* Единая очередь исходящих сообщений облачного WebSocket. */
@@ -89,7 +90,7 @@ static esp_err_t websocket_tx_init(void)
 }
 static bool websocket_tx_enqueue(const char *message, bool wait_result)
 {
-    if (!message || message[0] == '\\0') return false;
+    if (!message || message[0] == '\0') return false;
     size_t length = strlen(message);
     if (length > WS_TX_MAX_MESSAGE) {
         ESP_LOGE(TAG, "WS TX: сообщение слишком длинное (%u)", (unsigned)length);
@@ -132,7 +133,7 @@ static void websocket_tx_task(void *arg)
             esp_websocket_client_is_connected(client)) {
             size_t largest = heap_caps_get_largest_free_block(
                 MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-            if (largest >= 6000) {
+            if (largest >= 5000) {
                 int sent = esp_websocket_client_send_text(
                     client, item->payload, (int)item->length, pdMS_TO_TICKS(10000));
                 result = (sent == (int)item->length) ? ESP_OK : ESP_FAIL;
@@ -153,7 +154,7 @@ static void websocket_tx_task(void *arg)
 }
 
 
- esp_websocket_client_handle_t client = NULL;
+
 
 bool ws_connected = false;
 static bool ws_reconnect_enabled = true;
@@ -521,8 +522,8 @@ bool websocket_client_send_wait(const char *message)
 }
 void websocket_client_stop(void)
 {
-    if (!client) return;
-    if (s_client_mutex) xSemaphoreTake(s_client_mutex, portMAX_DELAY);
+    if (!s_client_mutex) return;
+    xSemaphoreTake(s_client_mutex, portMAX_DELAY);
     if (client) {
         s_client_generation++;
         ws_connected = false;
