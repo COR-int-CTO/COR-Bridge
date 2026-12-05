@@ -63,6 +63,11 @@ static const char *TAG = "websocket_client";
 #define WS_TX_CONTROL_QUEUE_LENGTH 4
 #define WS_TX_QUEUE_LENGTH 8
 #define WS_TX_MAX_MESSAGE 2048
+typedef enum {
+    WS_TX_PRIORITY_NORMAL = 0,
+    WS_TX_PRIORITY_CONTROL = 1,
+    WS_TX_PRIORITY_REALTIME = 2
+} ws_tx_priority_t;
 #define WS_TX_TASK_STACK 4096
 #define WS_TX_TASK_PRIORITY 6
 typedef struct {
@@ -134,8 +139,8 @@ static bool websocket_tx_enqueue(const char *message, bool wait_result)
         item->completion = xSemaphoreCreateBinary();
         if (!item->completion) { free(item->payload); free(item); return false; }
     }
-    QueueHandle_t target_queue = (priority == 2) ? s_ws_tx_realtime_queue :
-                                (priority == 1) ? s_ws_tx_control_queue : s_ws_tx_queue;
+    QueueHandle_t target_queue = (priority == WS_TX_PRIORITY_REALTIME) ? s_ws_tx_realtime_queue :
+                                (priority == WS_TX_PRIORITY_CONTROL) ? s_ws_tx_control_queue : s_ws_tx_queue;
     if (xQueueSend(target_queue, &item, wait_result ? portMAX_DELAY : 0) != pdTRUE) {
         if (item->completion) vSemaphoreDelete(item->completion);
         free(item->payload); free(item);
@@ -366,9 +371,8 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                 ota_ws_abort();
                 websocket_enable_reconnect();
             }
-            evt_log(EVT_WS_DISCONNECTED, 0, 0);   
-            ws_connected = false;
-             gpio_set_net_led(false);
+            evt_log(EVT_WS_DISCONNECTED, 0, 0);
+            gpio_set_net_led(false);
             ws_broadcast("{\"cloud_status\":\"disconnected\"}");
         break;
 
@@ -387,9 +391,8 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             if (data) {
                 ws_err_code = (uint8_t)(data->error_handle.esp_tls_last_esp_err & 0xFF);
             }
-            evt_log(EVT_WS_ERROR, ws_err_code, 0);   
-            ws_connected = false;
-             gpio_set_net_led(false);
+            evt_log(EVT_WS_ERROR, ws_err_code, 0);
+            gpio_set_net_led(false);
             ws_broadcast("{\"cloud_status\":\"error\"}");
         break;
 
@@ -477,7 +480,7 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                     ESP_LOGI(TAG, "Ping received → sending Pong");
 
                     if (ws_connected) {
-                        (void)websocket_client_send("pong");
+                        (void)websocket_client_send_priority("pong");
                     }
 
                     // очищаем буфер и ВЫХОДИМ (важно!)
@@ -569,17 +572,17 @@ esp_err_t websocket_client_send(const char *message)
 {
     /* Неблокирующая постановка в очередь: безопасно из WS event callback. */
     if (!ws_connected) return ESP_ERR_INVALID_STATE;
-    return websocket_tx_enqueue(message, 0, false) ? ESP_OK : ESP_FAIL;
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_NORMAL, false) ? ESP_OK : ESP_FAIL;
 }
 esp_err_t websocket_client_send_priority(const char *message)
 {
     if (!ws_connected) return ESP_ERR_INVALID_STATE;
-    return websocket_tx_enqueue(message, 2, false) ? ESP_OK : ESP_FAIL;
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_REALTIME, false) ? ESP_OK : ESP_FAIL;
 }
 bool websocket_client_send_wait(const char *message)
 {
     if (!ws_connected) return false;
-    return websocket_tx_enqueue(message, 1, true);
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_CONTROL, true);
 }
 void websocket_client_stop(void)
 {
