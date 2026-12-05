@@ -186,7 +186,7 @@ static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wai
     }
     QueueHandle_t target_queue = (priority == WS_TX_PRIORITY_REALTIME) ? s_ws_tx_realtime_queue :
                                 (priority == WS_TX_PRIORITY_CONTROL) ? s_ws_tx_control_queue : s_ws_tx_queue;
-    if (xQueueSend(target_queue, &item, wait_result ? portMAX_DELAY : 0) != pdTRUE) {
+    if (xQueueSend(target_queue, &item, 0) != pdTRUE) {
         if (item->completion) vSemaphoreDelete(item->completion);
         if (!take_ownership) free(item->payload);
         free(item);
