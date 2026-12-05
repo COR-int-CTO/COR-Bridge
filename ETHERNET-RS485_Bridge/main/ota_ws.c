@@ -77,7 +77,7 @@ static void ota_ws_unlock(void)
 {
     xSemaphoreGive(s_ota_mutex);
 }
-/* The 1052-byte packet lives in static RAM, not on the writer task stack. */
+/* Буфер OTA-кадра хранится в static RAM, а не в стеке writer task. */
 static ota_ws_packet_t s_writer_packet;
 #define OTA_WS_IMAGE_FIRMWARE 0
 #define OTA_WS_IMAGE_FILESYSTEM 1
