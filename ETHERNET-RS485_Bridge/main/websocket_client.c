@@ -82,6 +82,7 @@ static QueueHandle_t s_ws_tx_realtime_queue;
 static QueueHandle_t s_ws_tx_control_queue;
 static QueueHandle_t s_ws_tx_queue;
 static SemaphoreHandle_t s_client_mutex;
+static SemaphoreHandle_t s_client_lifecycle_mutex;
 static TaskHandle_t s_ws_tx_task;
 static uint32_t s_client_generation = 1;
 static portMUX_TYPE s_ws_generation_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -126,13 +127,14 @@ static esp_err_t websocket_tx_init(void)
 {
     if (s_ws_tx_queue && s_client_mutex && s_ws_tx_task) return ESP_OK;
     if (!s_client_mutex) s_client_mutex = xSemaphoreCreateMutex();
+    if (!s_client_lifecycle_mutex) s_client_lifecycle_mutex = xSemaphoreCreateMutex();
     if (!s_ws_tx_realtime_queue)
         s_ws_tx_realtime_queue = xQueueCreate(WS_TX_REALTIME_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
     if (!s_ws_tx_control_queue)
         s_ws_tx_control_queue = xQueueCreate(WS_TX_CONTROL_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
     if (!s_ws_tx_queue)
         s_ws_tx_queue = xQueueCreate(WS_TX_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
-    if (!s_client_mutex || !s_ws_tx_realtime_queue ||
+    if (!s_client_mutex || !s_client_lifecycle_mutex || !s_ws_tx_realtime_queue ||
         !s_ws_tx_control_queue || !s_ws_tx_queue) return ESP_ERR_NO_MEM;
     if (!s_ws_tx_task && xTaskCreate(websocket_tx_task, "ws_tx_task", WS_TX_TASK_STACK,
                                      NULL, WS_TX_TASK_PRIORITY, &s_ws_tx_task) != pdPASS)
@@ -554,17 +556,22 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
 
 
-esp_err_t websocket_client_start(const char *session_id, const char *email, const char *session_token, const char *password , const char *node_name)
+esp_err_t websocket_client_start(const char *session_id, const char *email,
+                                   const char *session_token, const char *password,
+                                   const char *node_name)
 {
     esp_err_t tx_init_err = websocket_tx_init();
     if (tx_init_err != ESP_OK) return tx_init_err;
+
+    xSemaphoreTake(s_client_lifecycle_mutex, portMAX_DELAY);
     xSemaphoreTake(s_client_mutex, portMAX_DELAY);
     if (client) {
         ESP_LOGW(TAG, "WebSocket client already started");
         xSemaphoreGive(s_client_mutex);
+        xSemaphoreGive(s_client_lifecycle_mutex);
         return ESP_OK;
     }
-    websocket_tx_generation_advance();   
+    websocket_tx_generation_advance();
 
     strlcpy(ws_email, email, sizeof(ws_email));
     strlcpy(ws_password, password, sizeof(ws_password));
@@ -573,7 +580,6 @@ esp_err_t websocket_client_start(const char *session_id, const char *email, cons
     strlcpy(ws_session_token, session_token, sizeof(ws_session_token));
 
     char uri[384];
-   
     snprintf(uri, sizeof(uri), "%s%s", sys.ws_server, session_id);
 
     esp_websocket_client_config_t websocket_cfg = {
@@ -591,6 +597,7 @@ esp_err_t websocket_client_start(const char *session_id, const char *email, cons
     if (!client) {
         ESP_LOGE(TAG, "Failed to create WebSocket client");
         xSemaphoreGive(s_client_mutex);
+        xSemaphoreGive(s_client_lifecycle_mutex);
         return ESP_FAIL;
     }
 
@@ -598,23 +605,23 @@ esp_err_t websocket_client_start(const char *session_id, const char *email, cons
         esp_websocket_register_events(client, WEBSOCKET_EVENT_ANY, websocket_event_handler, NULL)
     );
 
-    esp_err_t err = esp_websocket_client_start(client);
-
-    if (err != ESP_OK)
-        {
-            ESP_LOGE(TAG, "Failed to start WebSocket client: %s",esp_err_to_name(err));
-            esp_websocket_client_destroy(client);
-            client = NULL;
-            ws_connected = false;
-            xSemaphoreGive(s_client_mutex);
-            return err;
-        }
+    esp_websocket_client_handle_t started_client = client;
+    esp_err_t err = esp_websocket_client_start(started_client);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start WebSocket client: %s", esp_err_to_name(err));
+        client = NULL;
+        ws_connected = false;
+        xSemaphoreGive(s_client_mutex);
+        esp_websocket_client_destroy(started_client);
+        xSemaphoreGive(s_client_lifecycle_mutex);
+        return err;
+    }
 
     ESP_LOGI(TAG, "🚀 WebSocket client started: %s", uri);
     xSemaphoreGive(s_client_mutex);
+    xSemaphoreGive(s_client_lifecycle_mutex);
     return ESP_OK;
 }
-
 
 
 esp_err_t websocket_client_send(const char *message)
@@ -635,18 +642,28 @@ bool websocket_client_send_wait(const char *message)
 }
 void websocket_client_stop(void)
 {
-    if (!s_client_mutex) return;
+    if (!s_client_mutex || !s_client_lifecycle_mutex) return;
+
+    xSemaphoreTake(s_client_lifecycle_mutex, portMAX_DELAY);
     xSemaphoreTake(s_client_mutex, portMAX_DELAY);
-    if (client) {
-        websocket_tx_generation_advance();
-        ws_connected = false;
-        gpio_set_net_led(false);
-        esp_websocket_client_stop(client);
-        esp_websocket_client_destroy(client);
-        client = NULL;
+
+    esp_websocket_client_handle_t stopped_client = client;
+    client = NULL;
+    websocket_tx_generation_advance();
+    ws_connected = false;
+    gpio_set_net_led(false);
+
+    xSemaphoreGive(s_client_mutex);
+
+    if (stopped_client) {
+        /* Не держим TX mutex во время stop/destroy: event callback не должен
+           образовать цикл ожидания с очередью отправки. */
+        esp_websocket_client_stop(stopped_client);
+        esp_websocket_client_destroy(stopped_client);
         ESP_LOGI(TAG, "WebSocket client stopped");
     }
-    if (s_client_mutex) xSemaphoreGive(s_client_mutex);
+
+    xSemaphoreGive(s_client_lifecycle_mutex);
 }
 
 static void sntp_sync_cb(struct timeval *tv)
