@@ -268,7 +268,11 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
 
                 if (data->fin) {
                     if (data->payload_offset + data->data_len != data->payload_len) {
-                        ESP_LOGE(TAG, "Incomplete final WSS OTA fragment");
+                        ESP_LOGE(TAG,
+                                 "Incomplete final WSS OTA fragment: opcode=%d fin=%d "
+                                 "payload_len=%d offset=%d data_len=%d buffer_size=%d",
+                                 data->op_code, data->fin, data->payload_len,
+                                 data->payload_offset, data->data_len, 2048);
                         s_ws_ota_frame_active = false;
                         ota_ws_abort();
                         websocket_enable_reconnect();
@@ -365,6 +369,8 @@ esp_err_t websocket_client_start(const char *session_id, const char *email, cons
         .cert_pem = (const char *)ca_cert_pem_start,
         .reconnect_timeout_ms = 90000,
         .network_timeout_ms = 10000,
+        /* OTA frame = 28-byte protocol header + 1024-byte payload. */
+        .buffer_size = 2048,
         .skip_cert_common_name_check = true,
         .task_stack = 7168,
     };

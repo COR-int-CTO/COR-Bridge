@@ -27,7 +27,7 @@
 #define OTA_WS_HEADER_SIZE 28
 #define OTA_WS_MAX_CHUNK 1024
 #define OTA_WS_PACKET_SIZE (OTA_WS_HEADER_SIZE + OTA_WS_MAX_CHUNK)
-#define OTA_WS_TASK_STACK 4096
+#define OTA_WS_TASK_STACK 5120
 #define OTA_WS_TASK_PRIORITY 5
 #define OTA_WS_FLASH_SECTOR_SIZE 4096U
 
@@ -40,6 +40,8 @@ typedef struct {
 
 static QueueHandle_t s_queue;
 static TaskHandle_t s_writer_task;
+/* The 1052-byte packet lives in static RAM, not on the writer task stack. */
+static ota_ws_packet_t s_writer_packet;
 #define OTA_WS_IMAGE_FIRMWARE 0
 #define OTA_WS_IMAGE_FILESYSTEM 1
 static const esp_partition_t *s_partition;
@@ -47,6 +49,7 @@ static esp_ota_handle_t s_ota_handle;
 static uint8_t s_image_type = OTA_WS_IMAGE_FIRMWARE;
 static bool s_fs_unmounted;
 static bool s_fs_phase_done;
+static bool s_filesystem_only;
 static uint32_t s_bundle_transfer_id;
 static mbedtls_sha256_context s_sha;
 static bool s_sha_initialized;
@@ -60,6 +63,46 @@ static uint32_t s_next_offset;
 static char s_expected_sha256[65];
 static volatile bool s_ready_pending;
 static char s_ready_msg[160];
+
+static void ota_ws_log_memory(const char *phase)
+{
+    size_t free_now = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "OTA memory [%s]: free=%u min=%u largest=%u",
+             phase, (unsigned)free_now, (unsigned)min_free, (unsigned)largest);
+}
+
+esp_err_t ota_ws_probe(uint32_t image_size)
+{
+    if (s_active || s_fs_unmounted || image_size == 0) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const esp_partition_t *partition = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, "storage");
+    if (!partition || image_size > partition->size) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    size_t total = 0, used = 0;
+    esp_err_t info_err = s_fs_unmounted
+        ? ESP_ERR_INVALID_STATE
+        : esp_littlefs_info("storage", &total, &used);
+    if (info_err == ESP_OK && (total == 0 || total > partition->size || used > total)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    if (info_err != ESP_OK) {
+        /* A damaged/unmounted filesystem can still be recovered by replacing
+           the complete storage image. The probe must never mount, format,
+           unregister, or erase it. */
+        ESP_LOGW(TAG, "LittleFS probe: existing filesystem unavailable (%s); "
+                      "partition replacement remains possible",
+                 esp_err_to_name(info_err));
+    }
+    ESP_LOGI(TAG, "LittleFS OTA probe OK: partition=%" PRIu32
+                  ", existing_total=%u, existing_used=%u, incoming=%" PRIu32,
+             (uint32_t)partition->size, (unsigned)total, (unsigned)used, image_size);
+    return ESP_OK;
+}
 
 static esp_err_t ota_ws_remount_littlefs(void)
 {
@@ -148,8 +191,6 @@ static bool send_ack(uint32_t sequence, uint32_t next_sequence,
 static void writer_task(void *arg)
 {
     (void)arg;
-    ota_ws_packet_t packet;
-
     for (;;) {
         if (s_ready_pending) {
             if (send_control_json(s_ready_msg)) {
@@ -160,10 +201,10 @@ static void writer_task(void *arg)
             }
         }
 
-        if (xQueueReceive(s_queue, &packet, portMAX_DELAY) != pdTRUE) {
+        if (xQueueReceive(s_queue, &s_writer_packet, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (packet.len == 0) {
+        if (s_writer_packet.len == 0) {
             continue;
         }
 
@@ -171,7 +212,7 @@ static void writer_task(void *arg)
             continue;
         }
 
-        const uint8_t *p = packet.bytes;
+        const uint8_t *p = s_writer_packet.bytes;
         const uint8_t *payload = p + OTA_WS_HEADER_SIZE;
         uint32_t sequence = read_be32(p + 12);
         uint32_t offset = read_be32(p + 16);
@@ -257,17 +298,19 @@ void ota_ws_abort(void)
     s_next_sequence = 0;
     s_next_offset = 0;
     s_image_type = OTA_WS_IMAGE_FIRMWARE;
+    s_filesystem_only = false;
     memset(s_expected_sha256, 0, sizeof(s_expected_sha256));
 }
 
 esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
                        uint32_t chunk_size, const char *sha256_hex,
-                       const char *image_type)
+                       const char *image_type, bool filesystem_only)
 {
     if (s_active || !transfer_id || !image_size ||
         chunk_size == 0 || chunk_size > OTA_WS_MAX_CHUNK ||
         !sha256_hex || strlen(sha256_hex) != 64 || !image_type ||
-        (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0)) {
+        (strcmp(image_type, "firmware") != 0 && strcmp(image_type, "filesystem") != 0) ||
+        (filesystem_only && strcmp(image_type, "filesystem") != 0)) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -282,6 +325,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     }
 
     ota_ws_abort();
+    s_filesystem_only = filesystem_only;
 
     if (strcmp(image_type, "filesystem") == 0) {
         /* A new filesystem phase invalidates any previously completed bundle phase. */
@@ -294,12 +338,16 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
             ESP_LOGE(TAG, "LittleFS image does not fit storage partition");
             return ESP_ERR_INVALID_SIZE;
         }
-        esp_err_t unmount_err = esp_vfs_littlefs_unregister("storage");
-        if (unmount_err != ESP_OK) {
-            ESP_LOGE(TAG, "LittleFS unmount failed: %s", esp_err_to_name(unmount_err));
-            return unmount_err;
+        if (!s_fs_unmounted) {
+            esp_err_t unmount_err = esp_vfs_littlefs_unregister("storage");
+            if (unmount_err != ESP_OK) {
+                ESP_LOGE(TAG, "LittleFS unmount failed: %s", esp_err_to_name(unmount_err));
+                return unmount_err;
+            }
+            s_fs_unmounted = true;
+        } else {
+            ESP_LOGW(TAG, "LittleFS is already unmounted; continuing with partition replacement");
         }
-        s_fs_unmounted = true;
         uint32_t erase_size = (image_size + OTA_WS_FLASH_SECTOR_SIZE - 1U) & ~(OTA_WS_FLASH_SECTOR_SIZE - 1U);
         esp_err_t erase_err = esp_partition_erase_range(s_partition, 0, erase_size);
         if (erase_err != ESP_OK) {
@@ -384,6 +432,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     ESP_LOGW(TAG, "WSS OTA started: type=%s transfer=%" PRIu32 ", size=%" PRIu32
                   ", chunk=%" PRIu32 ", partition=%s",
              image_type, transfer_id, image_size, chunk_size, s_partition->label);
+    ota_ws_log_memory("image_start");
     return ESP_OK;
 }
 
@@ -458,8 +507,10 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
 
     mbedtls_sha256_free(&s_sha);
     s_sha_initialized = false;
+    ota_ws_log_memory("image_verified");
 
     if (s_image_type == OTA_WS_IMAGE_FILESYSTEM) {
+        bool filesystem_only_completed = s_filesystem_only;
         char msg[224];
         snprintf(msg, sizeof(msg),
                  "{\"command_type\":\"ota_ws_image_complete\",\"protocol_version\":1,"
@@ -478,12 +529,26 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
             }
             s_fs_unmounted = false;
         }
-        s_fs_phase_done = true;
+        if (filesystem_only_completed) {
+            /* This was an explicitly isolated LittleFS pass. Leave the device
+               online and reconnectable; Firmware is a separately approved phase. */
+            s_fs_phase_done = false;
+            s_bundle_transfer_id = 0;
+            s_filesystem_only = false;
+            websocket_enable_reconnect();
+            ESP_LOGW(TAG, "LittleFS-only OTA verified; WebSocket reconnect re-enabled");
+        } else {
+            s_fs_phase_done = true;
+        }
         if (!send_control_json(msg)) {
             ota_ws_abort();
             return ESP_FAIL;
         }
-        ESP_LOGW(TAG, "LittleFS image written and remounted; waiting for firmware image");
+        if (filesystem_only_completed) {
+            ESP_LOGW(TAG, "LittleFS-only image verified and remounted");
+        } else {
+            ESP_LOGW(TAG, "LittleFS image written and remounted; waiting for firmware image");
+        }
         return ESP_OK;
     }
 
