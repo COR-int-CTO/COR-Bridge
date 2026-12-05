@@ -27,7 +27,6 @@ extern char ws_node_name[32];
 extern char ws_session_token[32];
 extern esp_websocket_client_handle_t client;
 extern uint32_t last_ws_event_tick;
-extern bool ws_connected;
 extern user_settings_t user_cfg;
 
 static const char *TAG = "ws_server";

@@ -225,8 +225,10 @@ static void websocket_tx_process_item(ws_tx_item_t *item)
         item->result = result;
         xSemaphoreGive(item->completion);
     } else {
-        websocket_tx_release_bytes(item->length);
-        free(item->payload); free(item);
+        size_t payload_length = item->length;
+        free(item->payload);
+        free(item);
+        websocket_tx_release_bytes(payload_length);
     }
 }
 static void websocket_tx_task(void *arg)
