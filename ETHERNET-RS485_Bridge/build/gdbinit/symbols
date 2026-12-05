@@ -18,8 +18,8 @@ end
 
 # Load bootloader symbols
 set confirm off
-    add-symbol-file D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/bootloader/bootloader.elf
+    add-symbol-file D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/bootloader/bootloader.elf
 set confirm on
 
 # Load application symbols
-file D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/ETHERNET_RS485_Bridge.elf
+file D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/ETHERNET_RS485_Bridge.elf

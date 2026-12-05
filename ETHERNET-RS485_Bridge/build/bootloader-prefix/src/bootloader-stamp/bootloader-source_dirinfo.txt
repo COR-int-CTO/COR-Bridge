@@ -4,6 +4,6 @@
 
 method=source_dir
 command=
-source_dir=D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/bootloader/subproject
+source_dir=D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/components/bootloader/subproject
 work_dir=
 

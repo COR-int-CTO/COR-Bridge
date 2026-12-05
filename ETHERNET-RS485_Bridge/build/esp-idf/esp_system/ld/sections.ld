@@ -1,6 +1,6 @@
 /* Automatically generated file; DO NOT EDIT */
 /* Espressif IoT Development Framework Linker Script */
-/* Generated from: D:\GitHub\U_I_Meter_Logger\RS232-Ethernet_Bridge\ETHERNET-RS485_Bridge\build\esp-idf\esp_system\ld\sections.ld.in */
+/* Generated from: D:\GitHub\COR-Bridge\ETHERNET-RS485_Bridge\build\esp-idf\esp_system\ld\sections.ld.in */
 
 /*
 

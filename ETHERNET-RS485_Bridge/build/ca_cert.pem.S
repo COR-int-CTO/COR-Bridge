@@ -1,4 +1,4 @@
-/* * Data converted from D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/main/ca_cert.pem
+/* * Data converted from D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/main/ca_cert.pem
  * (null byte appended)
  */
 .data

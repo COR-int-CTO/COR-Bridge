@@ -1,4 +1,4 @@
-# Install script for directory: D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/newlib
+# Install script for directory: D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/components/newlib
 
 # Set the install prefix
 if(NOT DEFINED CMAKE_INSTALL_PREFIX)
@@ -39,6 +39,6 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
-  include("D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/newlib/src/port/cmake_install.cmake")
+  include("D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/newlib/src/port/cmake_install.cmake")
 endif()
 

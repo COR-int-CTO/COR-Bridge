@@ -1955,7 +1955,7 @@ rule C_STATIC_LIBRARY_LINKER____idf_main_
 # Rule for re-running cmake.
 
 rule RERUN_CMAKE
-  command = C:\Espressif\tools\cmake\3.30.2\bin\cmake.exe --regenerate-during-build -SD:\GitHub\U_I_Meter_Logger\RS232-Ethernet_Bridge\ETHERNET-RS485_Bridge -BD:\GitHub\U_I_Meter_Logger\RS232-Ethernet_Bridge\ETHERNET-RS485_Bridge\build
+  command = C:\Espressif\tools\cmake\3.30.2\bin\cmake.exe --regenerate-during-build -SD:\GitHub\COR-Bridge\ETHERNET-RS485_Bridge -BD:\GitHub\COR-Bridge\ETHERNET-RS485_Bridge\build
   description = Re-running CMake...
   generator = 1
 

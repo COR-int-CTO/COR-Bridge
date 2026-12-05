@@ -1,4 +1,4 @@
-/* * Data converted from D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/x509_crt_bundle
+/* * Data converted from D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/x509_crt_bundle
  */
 .data
 #if !defined (__APPLE__) && !defined (__linux__)

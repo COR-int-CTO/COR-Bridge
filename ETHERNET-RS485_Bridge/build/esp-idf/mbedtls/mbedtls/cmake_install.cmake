@@ -1,4 +1,4 @@
-# Install script for directory: D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/mbedtls/mbedtls
+# Install script for directory: D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/components/mbedtls/mbedtls
 
 # Set the install prefix
 if(NOT DEFINED CMAKE_INSTALL_PREFIX)
@@ -39,10 +39,10 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for each subdirectory.
-  include("D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/include/cmake_install.cmake")
-  include("D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/3rdparty/cmake_install.cmake")
-  include("D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/library/cmake_install.cmake")
-  include("D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/pkgconfig/cmake_install.cmake")
+  include("D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/include/cmake_install.cmake")
+  include("D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/3rdparty/cmake_install.cmake")
+  include("D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/library/cmake_install.cmake")
+  include("D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/esp-idf/mbedtls/mbedtls/pkgconfig/cmake_install.cmake")
 
 endif()
 

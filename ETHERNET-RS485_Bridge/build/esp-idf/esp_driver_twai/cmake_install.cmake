@@ -1,4 +1,4 @@
-# Install script for directory: D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/components/esp_driver_twai
+# Install script for directory: D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/components/esp_driver_twai
 
 # Set the install prefix
 if(NOT DEFINED CMAKE_INSTALL_PREFIX)

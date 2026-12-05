@@ -22,4 +22,4 @@ set confirm off
 set confirm on
 
 # Load application symbols
-file D:/GitHub/U_I_Meter_Logger/RS232-Ethernet_Bridge/ETHERNET-RS485_Bridge/build/bootloader/bootloader.elf
+file D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build/bootloader/bootloader.elf
