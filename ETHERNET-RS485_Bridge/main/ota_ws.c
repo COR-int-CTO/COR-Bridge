@@ -43,12 +43,28 @@ typedef struct {
 static QueueHandle_t s_queue;
 static TaskHandle_t s_writer_task;
 static SemaphoreHandle_t s_ota_mutex;
+static portMUX_TYPE s_ota_mutex_init_mux = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_ota_generation = 1;
 
 static esp_err_t ota_ws_mutex_init(void)
 {
-    if (!s_ota_mutex) s_ota_mutex = xSemaphoreCreateMutex();
-    return s_ota_mutex ? ESP_OK : ESP_ERR_NO_MEM;
+    portENTER_CRITICAL(&s_ota_mutex_init_mux);
+    bool ready = (s_ota_mutex != NULL);
+    portEXIT_CRITICAL(&s_ota_mutex_init_mux);
+    if (ready) return ESP_OK;
+
+    SemaphoreHandle_t created = xSemaphoreCreateMutex();
+    if (!created) return ESP_ERR_NO_MEM;
+
+    portENTER_CRITICAL(&s_ota_mutex_init_mux);
+    if (!s_ota_mutex) {
+        s_ota_mutex = created;
+        created = NULL;
+    }
+    portEXIT_CRITICAL(&s_ota_mutex_init_mux);
+
+    if (created) vSemaphoreDelete(created);
+    return ESP_OK;
 }
 
 static bool ota_ws_lock(void)
