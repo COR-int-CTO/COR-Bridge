@@ -59,6 +59,8 @@ void get_time_iso(char *buf, size_t len);
 static const char *TAG = "websocket_client";
 
 /* Единая очередь исходящих сообщений облачного WebSocket. */
+#define WS_TX_REALTIME_QUEUE_LENGTH 2
+#define WS_TX_CONTROL_QUEUE_LENGTH 4
 #define WS_TX_QUEUE_LENGTH 8
 #define WS_TX_MAX_MESSAGE 2048
 #define WS_TX_TASK_STACK 4096
@@ -70,19 +72,43 @@ typedef struct {
     SemaphoreHandle_t completion;
     esp_err_t result;
 } ws_tx_item_t;
+static QueueHandle_t s_ws_tx_realtime_queue;
+static QueueHandle_t s_ws_tx_control_queue;
 static QueueHandle_t s_ws_tx_queue;
 static SemaphoreHandle_t s_client_mutex;
 static TaskHandle_t s_ws_tx_task;
 static uint32_t s_client_generation = 1;
+static portMUX_TYPE s_ws_generation_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t websocket_tx_generation_get(void)
+{
+    uint32_t generation;
+    portENTER_CRITICAL(&s_ws_generation_mux);
+    generation = s_client_generation;
+    portEXIT_CRITICAL(&s_ws_generation_mux);
+    return generation;
+}
+static void websocket_tx_generation_advance(void)
+{
+    portENTER_CRITICAL(&s_ws_generation_mux);
+    ++s_client_generation;
+    if (s_client_generation == 0) ++s_client_generation;
+    portEXIT_CRITICAL(&s_ws_generation_mux);
+}
 static esp_err_t websocket_tx_init(void);
-static bool websocket_tx_enqueue(const char *message, bool wait_result);
+static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result);
 static void websocket_tx_task(void *arg);
 static esp_err_t websocket_tx_init(void)
 {
     if (s_ws_tx_queue && s_client_mutex && s_ws_tx_task) return ESP_OK;
     if (!s_client_mutex) s_client_mutex = xSemaphoreCreateMutex();
-    if (!s_ws_tx_queue) s_ws_tx_queue = xQueueCreate(WS_TX_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
-    if (!s_client_mutex || !s_ws_tx_queue) return ESP_ERR_NO_MEM;
+    if (!s_ws_tx_realtime_queue)
+        s_ws_tx_realtime_queue = xQueueCreate(WS_TX_REALTIME_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
+    if (!s_ws_tx_control_queue)
+        s_ws_tx_control_queue = xQueueCreate(WS_TX_CONTROL_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
+    if (!s_ws_tx_queue)
+        s_ws_tx_queue = xQueueCreate(WS_TX_QUEUE_LENGTH, sizeof(ws_tx_item_t *));
+    if (!s_client_mutex || !s_ws_tx_realtime_queue ||
+        !s_ws_tx_control_queue || !s_ws_tx_queue) return ESP_ERR_NO_MEM;
     if (!s_ws_tx_task && xTaskCreate(websocket_tx_task, "ws_tx_task", WS_TX_TASK_STACK,
                                      NULL, WS_TX_TASK_PRIORITY, &s_ws_tx_task) != pdPASS)
         return ESP_ERR_NO_MEM;
@@ -103,17 +129,20 @@ static bool websocket_tx_enqueue(const char *message, bool wait_result)
     if (!item->payload) { free(item); return false; }
     memcpy(item->payload, message, length + 1);
     item->length = length;
-    item->generation = s_client_generation;
+    item->generation = websocket_tx_generation_get();
     if (wait_result) {
         item->completion = xSemaphoreCreateBinary();
         if (!item->completion) { free(item->payload); free(item); return false; }
     }
-    if (xQueueSend(s_ws_tx_queue, &item, wait_result ? portMAX_DELAY : 0) != pdTRUE) {
+    QueueHandle_t target_queue = (priority == 2) ? s_ws_tx_realtime_queue :
+                                (priority == 1) ? s_ws_tx_control_queue : s_ws_tx_queue;
+    if (xQueueSend(target_queue, &item, wait_result ? portMAX_DELAY : 0) != pdTRUE) {
         if (item->completion) vSemaphoreDelete(item->completion);
         free(item->payload); free(item);
-        ESP_LOGW(TAG, "WS TX queue full; сообщение отклонено");
+        ESP_LOGW(TAG, "WS TX queue full (priority=%u); сообщение отклонено", priority);
         return false;
     }
+    if (s_ws_tx_task) xTaskNotifyGive(s_ws_tx_task);
     if (!wait_result) return true;
     xSemaphoreTake(item->completion, portMAX_DELAY);
     esp_err_t result = item->result;
@@ -121,34 +150,54 @@ static bool websocket_tx_enqueue(const char *message, bool wait_result)
     free(item->payload); free(item);
     return result == ESP_OK;
 }
+static void websocket_tx_process_item(ws_tx_item_t *item)
+{
+    if (!item) return;
+    esp_err_t result = ESP_ERR_INVALID_STATE;
+    xSemaphoreTake(s_client_mutex, portMAX_DELAY);
+    if (item->generation == websocket_tx_generation_get() && client &&
+        esp_websocket_client_is_connected(client)) {
+        size_t largest = heap_caps_get_largest_free_block(
+            MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+        if (largest >= 6000) {
+            int sent = esp_websocket_client_send_text(
+                client, item->payload, (int)item->length, pdMS_TO_TICKS(10000));
+            result = (sent == (int)item->length) ? ESP_OK : ESP_FAIL;
+        } else {
+            result = ESP_ERR_NO_MEM;
+        }
+    }
+    xSemaphoreGive(s_client_mutex);
+    if (result == ESP_OK) ESP_LOGI(TAG, "WS TX успешно: %u байт", (unsigned)item->length);
+    else ESP_LOGW(TAG, "WS TX ошибка: %s", esp_err_to_name(result));
+    if (item->completion) {
+        item->result = result;
+        xSemaphoreGive(item->completion);
+    } else {
+        free(item->payload); free(item);
+    }
+}
 static void websocket_tx_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        ws_tx_item_t *item = NULL;
-        if (xQueueReceive(s_ws_tx_queue, &item, portMAX_DELAY) != pdTRUE || !item) continue;
-        esp_err_t result = ESP_ERR_INVALID_STATE;
-        xSemaphoreTake(s_client_mutex, portMAX_DELAY);
-        if (item->generation == s_client_generation && client &&
-            esp_websocket_client_is_connected(client)) {
-            size_t largest = heap_caps_get_largest_free_block(
-                MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-            if (largest >= 5000) {
-                int sent = esp_websocket_client_send_text(
-                    client, item->payload, (int)item->length, pdMS_TO_TICKS(10000));
-                result = (sent == (int)item->length) ? ESP_OK : ESP_FAIL;
-            } else {
-                result = ESP_ERR_NO_MEM;
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        unsigned control_burst = 0;
+        for (;;) {
+            ws_tx_item_t *item = NULL;
+            BaseType_t received = pdFALSE;
+            if (xQueueReceive(s_ws_tx_realtime_queue, &item, 0) == pdTRUE) {
+                control_burst = 0; received = pdTRUE;
+            } else if (control_burst < 4 &&
+                       xQueueReceive(s_ws_tx_control_queue, &item, 0) == pdTRUE) {
+                ++control_burst; received = pdTRUE;
+            } else if (xQueueReceive(s_ws_tx_queue, &item, 0) == pdTRUE) {
+                control_burst = 0; received = pdTRUE;
+            } else if (xQueueReceive(s_ws_tx_control_queue, &item, 0) == pdTRUE) {
+                ++control_burst; received = pdTRUE;
             }
-        }
-        xSemaphoreGive(s_client_mutex);
-        if (result == ESP_OK) ESP_LOGI(TAG, "WS TX успешно: %u байт", (unsigned)item->length);
-        else ESP_LOGW(TAG, "WS TX ошибка: %s", esp_err_to_name(result));
-        if (item->completion) {
-            item->result = result;
-            xSemaphoreGive(item->completion);
-        } else {
-            free(item->payload); free(item);
+            if (received != pdTRUE) break;
+            websocket_tx_process_item(item);
         }
     }
 }
@@ -156,7 +205,7 @@ static void websocket_tx_task(void *arg)
 
 
 
-bool ws_connected = false;
+volatile bool ws_connected = false;
 static bool ws_reconnect_enabled = true;
 static int reconnect_fail_count = 0;
 static int reconnect_delay_sec = 5;        // начальная задержка 5 сек
@@ -286,25 +335,30 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
     switch (event_id)
     {
         case WEBSOCKET_EVENT_CONNECTED:
-        ESP_LOGI(TAG, "✅ Connecting to WebSocket server...");
-        evt_log(EVT_WS_CONNECTED, 0, 0);  
-        last_ws_event_tick = xTaskGetTickCount(); // сброс таймера при подключении
-            // отправляем авторизационное сообщение
-            if (strlen(ws_email) > 0 && ((strlen(ws_password) > 0) || strlen(ws_session_token)) > 0) {
+            ESP_LOGI(TAG, "✅ Connecting to WebSocket server...");
+            evt_log(EVT_WS_CONNECTED, 0, 0);
+            last_ws_event_tick = xTaskGetTickCount();
+            websocket_tx_generation_advance();
+            ws_connected = true;
+            if (strlen(ws_email) > 0 &&
+                ((strlen(ws_password) > 0) || strlen(ws_session_token) > 0)) {
                 char auth_msg[320];
-                snprintf(auth_msg, sizeof(auth_msg), "{\"email\":\"%s\", \"token\":\"%s\", \"password\":\"%s\", \"node_name\":\"%s\"}", ws_email, ws_session_token, ws_password, ws_node_name);
-               // esp_websocket_client_send_text(client, auth_msg, strlen(auth_msg), portMAX_DELAY);
-                websocket_client_send( auth_msg);
-                ESP_LOGI(TAG, "📤 Sent auth message: %s", auth_msg);
-               
+                snprintf(auth_msg, sizeof(auth_msg),
+                         "{\"email\":\"%s\", \"token\":\"%s\", \"password\":\"%s\", \"node_name\":\"%s\"}",
+                         ws_email, ws_session_token, ws_password, ws_node_name);
+                if (websocket_client_send_priority(auth_msg) == ESP_OK)
+                    ESP_LOGI(TAG, "📤 Auth message queued in realtime TX lane");
+                else
+                    ESP_LOGE(TAG, "Failed to queue WebSocket auth message");
             }
-             ws_connected = true;
-             ws_broadcast("{\"cloud_status\":\"Connecting...\"}");
-             ws_reconnect_in_progress = false; // сбрасываем флаг реконнекта
+            ws_broadcast("{\"cloud_status\":\"Connecting...\"}");
+            ws_reconnect_in_progress = false;
         break;
 
 
         case WEBSOCKET_EVENT_DISCONNECTED:
+            ws_connected = false;
+            websocket_tx_generation_advance();
             ESP_LOGW(TAG, "⚠️ WebSocket disconnected!");
             if (ota_ws_session_pending()) {
                 ESP_LOGW(TAG, "Aborting interrupted WSS OTA and restoring LittleFS if needed");
@@ -319,6 +373,8 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
         break;
 
         case WEBSOCKET_EVENT_ERROR:
+            ws_connected = false;
+            websocket_tx_generation_advance();
             ESP_LOGE(TAG, "❌ WebSocket error!");
             if (ota_ws_session_pending()) {
                 ESP_LOGW(TAG, "Aborting WSS OTA after transport error");
@@ -456,7 +512,7 @@ esp_err_t websocket_client_start(const char *session_id, const char *email, cons
         xSemaphoreGive(s_client_mutex);
         return ESP_OK;
     }
-    s_client_generation++;   
+    websocket_tx_generation_advance();   
 
     strlcpy(ws_email, email, sizeof(ws_email));
     strlcpy(ws_password, password, sizeof(ws_password));
@@ -513,19 +569,24 @@ esp_err_t websocket_client_send(const char *message)
 {
     /* Неблокирующая постановка в очередь: безопасно из WS event callback. */
     if (!ws_connected) return ESP_ERR_INVALID_STATE;
-    return websocket_tx_enqueue(message, false) ? ESP_OK : ESP_FAIL;
+    return websocket_tx_enqueue(message, 0, false) ? ESP_OK : ESP_FAIL;
+}
+esp_err_t websocket_client_send_priority(const char *message)
+{
+    if (!ws_connected) return ESP_ERR_INVALID_STATE;
+    return websocket_tx_enqueue(message, 2, false) ? ESP_OK : ESP_FAIL;
 }
 bool websocket_client_send_wait(const char *message)
 {
     if (!ws_connected) return false;
-    return websocket_tx_enqueue(message, true);
+    return websocket_tx_enqueue(message, 1, true);
 }
 void websocket_client_stop(void)
 {
     if (!s_client_mutex) return;
     xSemaphoreTake(s_client_mutex, portMAX_DELAY);
     if (client) {
-        s_client_generation++;
+        websocket_tx_generation_advance();
         ws_connected = false;
         gpio_set_net_led(false);
         esp_websocket_client_stop(client);

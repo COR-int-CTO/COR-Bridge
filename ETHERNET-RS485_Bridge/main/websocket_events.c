@@ -1313,12 +1313,12 @@ static bool handle_ota_ws_start_attempt(cJSON *root)
         return false;
     }
 
-    bool sent = websocket_send_text(ack_json);
+    bool sent = (websocket_client_send_priority(ack_json) == ESP_OK);
     if (sent) {
-        ESP_LOGI(TAG, "OTA start-attempt ACK queued: request_id=%s",
+        ESP_LOGI(TAG, "OTA start-attempt ACK queued in priority lane: request_id=%s",
                  request_id->valuestring);
     } else {
-        ESP_LOGW(TAG, "Failed to queue OTA start-attempt ACK: request_id=%s",
+        ESP_LOGW(TAG, "Failed to queue priority OTA start-attempt ACK: request_id=%s",
                  request_id->valuestring);
     }
 

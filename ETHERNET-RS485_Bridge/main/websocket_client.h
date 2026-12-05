@@ -6,7 +6,7 @@
 #include "esp_err.h"
 #include <stdbool.h>
 
-extern bool ws_connected;          // видимость флага
+extern volatile bool ws_connected;          // видимость флага
 extern char ws_status_msg[128];    // видимость строки состояния
 
 void initialize_sntp(void);
@@ -20,6 +20,7 @@ void websocket_restart(const char *email, const char *session_token, const char 
 
 // Отправка данных на сервер
 esp_err_t websocket_client_send(const char *message);
+esp_err_t websocket_client_send_priority(const char *message);
 bool websocket_client_send_wait(const char *message);
 
 // Остановка клиента
