@@ -55,6 +55,8 @@ void bytes_to_hex(const uint8_t *data, int len, char *out, int out_size);
 void get_time_iso(char *buf, size_t len);
 
 
+static const char *TAG = "websocket_client";
+
 /* Единая очередь исходящих сообщений облачного WebSocket. */
 #define WS_TX_QUEUE_LENGTH 8
 #define WS_TX_MAX_MESSAGE 2048
@@ -128,8 +130,15 @@ static void websocket_tx_task(void *arg)
         xSemaphoreTake(s_client_mutex, portMAX_DELAY);
         if (item->generation == s_client_generation && client &&
             esp_websocket_client_is_connected(client)) {
-            result = esp_websocket_client_send_text(
-                client, item->payload, (int)item->length, pdMS_TO_TICKS(10000));
+            size_t largest = heap_caps_get_largest_free_block(
+                MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+            if (largest >= 6000) {
+                int sent = esp_websocket_client_send_text(
+                    client, item->payload, (int)item->length, pdMS_TO_TICKS(10000));
+                result = (sent == (int)item->length) ? ESP_OK : ESP_FAIL;
+            } else {
+                result = ESP_ERR_NO_MEM;
+            }
         }
         xSemaphoreGive(s_client_mutex);
         if (result == ESP_OK) ESP_LOGI(TAG, "WS TX успешно: %u байт", (unsigned)item->length);
@@ -143,7 +152,7 @@ static void websocket_tx_task(void *arg)
     }
 }
 
-static const char *TAG = "websocket_client";
+
  esp_websocket_client_handle_t client = NULL;
 
 bool ws_connected = false;
