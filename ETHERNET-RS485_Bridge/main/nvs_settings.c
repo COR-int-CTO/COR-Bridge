@@ -360,7 +360,7 @@ esp_err_t nvs_load_session_settings(fs_session_t *settings)
     bool changed = false;
 
     // Восстанавливаем secret_key только если он отсутствует.
-    if (settings->secret_key[0] == '\\0') {
+    if (settings->secret_key[0] == '\0') {
         ESP_LOGW(TAG, "secret_key empty in NVS — migrating from chip UID");
         read_chip_unique_id_hex(settings->secret_key, sizeof(settings->secret_key));
         changed = true;
