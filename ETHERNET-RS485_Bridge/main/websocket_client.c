@@ -175,6 +175,19 @@ static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wai
     }
     item->length = length;
     item->generation = websocket_tx_generation_get();
+
+    /* После копирования payload сохраняем непрерывный блок для TLS-записи. */
+    size_t largest_after_alloc = heap_caps_get_largest_free_block(
+        MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    if (largest_after_alloc < 6000) {
+        if (!take_ownership) free(item->payload);
+        free(item);
+        websocket_tx_release_bytes(length);
+        ESP_LOGW(TAG, "WS TX enqueue deferred: largest block after allocation=%u",
+                 (unsigned)largest_after_alloc);
+        return false;
+    }
+
     if (wait_result) {
         item->completion = xSemaphoreCreateBinary();
         if (!item->completion) {
