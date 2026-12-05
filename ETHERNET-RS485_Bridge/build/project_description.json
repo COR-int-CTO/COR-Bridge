@@ -1,7 +1,7 @@
 {
     "version":            "1.2",
     "project_name":       "ETHERNET_RS485_Bridge",
-    "project_version":    "30c8dc5d-dirty",
+    "project_version":    "9fbf2b10-dirty",
     "project_path":       "D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge",
     "idf_path":           "C:/Espressif/frameworks/esp-idf-v5.5.3",
     "build_dir":          "D:/GitHub/COR-Bridge/ETHERNET-RS485_Bridge/build",

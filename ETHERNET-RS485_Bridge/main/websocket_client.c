@@ -196,8 +196,10 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
             if (strlen(ws_email) > 0 && ((strlen(ws_password) > 0) || strlen(ws_session_token)) > 0) {
                 char auth_msg[320];
                 snprintf(auth_msg, sizeof(auth_msg), "{\"email\":\"%s\", \"token\":\"%s\", \"password\":\"%s\", \"node_name\":\"%s\"}", ws_email, ws_session_token, ws_password, ws_node_name);
-                esp_websocket_client_send_text(client, auth_msg, strlen(auth_msg), portMAX_DELAY);
-                ESP_LOGI(TAG, "📤Sent auth message:%s", auth_msg);
+               // esp_websocket_client_send_text(client, auth_msg, strlen(auth_msg), portMAX_DELAY);
+                websocket_client_send( auth_msg);
+                ESP_LOGI(TAG, "📤 Sent auth message: %s", auth_msg);
+               
             }
              ws_connected = true;
              ws_broadcast("{\"cloud_status\":\"Connecting...\"}");
@@ -322,7 +324,9 @@ static void websocket_event_handler(void *handler_args, esp_event_base_t base, i
                     ESP_LOGI(TAG, "Ping received → sending Pong");
 
                     if (client && esp_websocket_client_is_connected(client)) {
-                        esp_websocket_client_send_text(client, "pong", 4, 1000 / portTICK_PERIOD_MS);
+                     //   esp_websocket_client_send_text(client, "pong", 4, 1000 / portTICK_PERIOD_MS);
+                        websocket_client_send("pong");
+                        
                     }
 
                     // очищаем буфер и ВЫХОДИМ (важно!)
@@ -502,8 +506,7 @@ bool websocket_send_text(const char *msg)
 
       /* TLS-запись требует ~4437 байт непрерывного блока.
      * Порог 6000 — запас на заголовки WS + запись record-заголовка. */
-    size_t largest = heap_caps_get_largest_free_block(
-                         MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (largest < 6000) {
         ESP_LOGW(TAG, "skip WS send: largest=%u < 6000", (unsigned)largest);
         return false;
@@ -549,7 +552,6 @@ void websocket_restart(const char *email, const char *session_token, const char 
     } else {
         ESP_LOGE(TAG, "❌ WebSocket restart failed: %s", esp_err_to_name(ok));
     }
-   //  ws_reconnect_in_progress = false;
 }
 
 bool cloud_is_authenticated(void)
