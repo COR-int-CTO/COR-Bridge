@@ -20,6 +20,7 @@ void websocket_restart(const char *email, const char *session_token, const char 
 
 // Отправка данных на сервер
 esp_err_t websocket_client_send(const char *message);
+bool websocket_client_send_wait(const char *message);
 
 // Остановка клиента
 void websocket_client_stop(void);

@@ -156,7 +156,7 @@ static bool send_control_json(const char *msg)
     for (unsigned attempt = 0; attempt < 100; ++attempt) {
         size_t largest = heap_caps_get_largest_free_block(
             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        if (largest >= 6000 && websocket_send_text(msg)) {
+        if (largest >= 6000 && websocket_client_send_wait(msg)) {
             return true;
         }
         vTaskDelay(pdMS_TO_TICKS(100));
