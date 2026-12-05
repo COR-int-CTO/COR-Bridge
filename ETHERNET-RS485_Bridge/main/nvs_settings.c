@@ -329,35 +329,64 @@ esp_err_t nvs_save_session_settings(const fs_session_t *settings) {
 
 
 /*
-esp_err_t nvs_load_session_settings(fs_session_t *settings) {
-    esp_err_t err = nvs_load_blob("fs_session", settings, sizeof(fs_session_t));
+esp_err_t nvs_load_session_settings(fs_session_t *settings)
+{
+    if (settings == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    // nvs_load_blob() копирует только фактически сохранённый размер.
+    // Предварительное обнуление корректно обрабатывает и более короткие старые blob.
+    memset(settings, 0, sizeof(*settings));
+
+    esp_err_t err = nvs_load_blob("fs_session", settings, sizeof(*settings));
+
     if (err == ESP_ERR_NVS_NOT_FOUND) {
         ESP_LOGW(TAG, "No session settings found, loading defaults");
         set_default_session_settings(settings);
-        nvs_save_session_settings(settings);
-        return ESP_OK;
-    }
-    return err;
-}
-*/
-//========= Сессионные настройки =========
-//Vbugfix: Исправление функции nvs_load_session_settings для корректной загрузки secret_key из eFuse при отсутствии данных в NVS    
 
-
-esp_err_t nvs_load_session_settings(fs_session_t *settings) {
-    esp_err_t err = nvs_load_blob("fs_session", settings, sizeof(fs_session_t));
-    if (err == ESP_ERR_NVS_NOT_FOUND) {
-        ESP_LOGW(TAG, "No session settings found, loading defaults");
-        set_default_session_settings(settings);
-        nvs_save_session_settings(settings);
-        return ESP_OK;
+        err = nvs_save_session_settings(settings);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to save default session settings: %s",
+                     esp_err_to_name(err));
+        }
+        return err;
     }
-    if (err == ESP_OK && settings->secret_key[0] == '\0') {
+
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    bool changed = false;
+
+    // Восстанавливаем secret_key только если он отсутствует.
+    if (settings->secret_key[0] == '\\0') {
         ESP_LOGW(TAG, "secret_key empty in NVS — migrating from chip UID");
         read_chip_unique_id_hex(settings->secret_key, sizeof(settings->secret_key));
-        nvs_save_session_settings(settings);
+        changed = true;
     }
-    return err;
+
+    // MODEL_ID задаётся прошивкой; синхронизируем только это поле.
+    // session_token, expires и непустой secret_key остаются без изменений.
+    if (settings->device_model_id != MODEL_ID) {
+        ESP_LOGW(TAG, "device_model_id update: %lu -> %u",
+                 (unsigned long)settings->device_model_id,
+                 (unsigned)MODEL_ID);
+        settings->device_model_id = MODEL_ID;
+        changed = true;
+    }
+
+    // Одна запись в NVS только при реальном изменении данных.
+    if (changed) {
+        err = nvs_save_session_settings(settings);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to save migrated session settings: %s",
+                     esp_err_to_name(err));
+            return err;
+        }
+    }
+
+    return ESP_OK;
 }
 
 
