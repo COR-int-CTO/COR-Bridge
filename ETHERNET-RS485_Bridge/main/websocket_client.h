@@ -18,14 +18,16 @@ void websocket_reconnect_task(void *pvParameters);
 esp_err_t websocket_client_start(const char *session_id, const char *email,const char *session_token, const char *password , const char *node_name );
 void websocket_restart(const char *email, const char *session_token, const char *password , const char *node_name );
 
-// Отправка данных на сервер
+// Асинхронные API возвращают успех постановки сообщения в соответствующую очередь.
 esp_err_t websocket_client_send(const char *message);
 esp_err_t websocket_client_send_priority(const char *message);
+// Синхронный API возвращает true только после успешной записи всего сообщения в WS transport.
 bool websocket_client_send_wait(const char *message);
 
 // Остановка клиента
 void websocket_client_stop(void);
 void get_time_iso(char *buf, size_t len);
+/* true означает, что сообщение принято TX Manager, а не подтверждение доставки сервером. */
 bool websocket_send_text(const char *msg);
 /* При успехе владение msg переходит TX Manager; при отказе остаётся у вызывающего. */
 bool websocket_send_text_owned(char *msg);
