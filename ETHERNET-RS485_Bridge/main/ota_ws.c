@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "mbedtls/sha256.h"
 #include "websocket_client.h"
 #include "event_log.h"
@@ -35,11 +36,31 @@ static const char *TAG = "OTA_WS";
 
 typedef struct {
     size_t len;
+    uint32_t generation;
     uint8_t bytes[OTA_WS_PACKET_SIZE];
 } ota_ws_packet_t;
 
 static QueueHandle_t s_queue;
 static TaskHandle_t s_writer_task;
+static SemaphoreHandle_t s_ota_mutex;
+static uint32_t s_ota_generation = 1;
+
+static esp_err_t ota_ws_mutex_init(void)
+{
+    if (!s_ota_mutex) s_ota_mutex = xSemaphoreCreateMutex();
+    return s_ota_mutex ? ESP_OK : ESP_ERR_NO_MEM;
+}
+
+static bool ota_ws_lock(void)
+{
+    return ota_ws_mutex_init() == ESP_OK &&
+           xSemaphoreTake(s_ota_mutex, portMAX_DELAY) == pdTRUE;
+}
+
+static void ota_ws_unlock(void)
+{
+    xSemaphoreGive(s_ota_mutex);
+}
 /* The 1052-byte packet lives in static RAM, not on the writer task stack. */
 static ota_ws_packet_t s_writer_packet;
 #define OTA_WS_IMAGE_FIRMWARE 0
@@ -73,7 +94,7 @@ static void ota_ws_log_memory(const char *phase)
              phase, (unsigned)free_now, (unsigned)min_free, (unsigned)largest);
 }
 
-esp_err_t ota_ws_probe(uint32_t image_size)
+static esp_err_t ota_ws_probe_locked(uint32_t image_size)
 {
     if (s_active || s_fs_unmounted || image_size == 0) {
         return ESP_ERR_INVALID_STATE;
@@ -192,23 +213,32 @@ static void writer_task(void *arg)
 {
     (void)arg;
     for (;;) {
-        if (s_ready_pending) {
-            if (send_control_json(s_ready_msg)) {
-                s_ready_pending = false;
-            } else {
-                vTaskDelay(pdMS_TO_TICKS(1000));
-                continue;
-            }
+        if (!ota_ws_lock()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        bool ready_pending = s_ready_pending;
+        bool ready_sent = true;
+        if (ready_pending) {
+            ready_sent = send_control_json(s_ready_msg);
+            if (ready_sent) s_ready_pending = false;
+        }
+        ota_ws_unlock();
+
+        if (!ready_sent) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
         }
 
         if (xQueueReceive(s_queue, &s_writer_packet, portMAX_DELAY) != pdTRUE) {
             continue;
         }
-        if (s_writer_packet.len == 0) {
-            continue;
-        }
 
-        if (!s_active || s_failed) {
+        if (!ota_ws_lock()) continue;
+        if (s_writer_packet.len == 0 ||
+            s_writer_packet.generation != s_ota_generation ||
+            !s_active || s_failed) {
+            ota_ws_unlock();
             continue;
         }
 
@@ -222,8 +252,9 @@ static void writer_task(void *arg)
             payload_len == 0 || payload_len > s_chunk_size ||
             payload_len > s_image_size - s_next_offset) {
             send_error("sequence_or_length");
-            ota_ws_abort();
+            ota_ws_abort_internal();
             websocket_enable_reconnect();
+            ota_ws_unlock();
             continue;
         }
 
@@ -233,41 +264,47 @@ static void writer_task(void *arg)
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
             send_error("flash_write");
-            ota_ws_abort();
+            ota_ws_abort_internal();
             websocket_enable_reconnect();
+            ota_ws_unlock();
             continue;
         }
 
         if (mbedtls_sha256_update(&s_sha, payload, payload_len) != 0) {
             send_error("sha256_update");
-            ota_ws_abort();
+            ota_ws_abort_internal();
             websocket_enable_reconnect();
+            ota_ws_unlock();
             continue;
         }
 
         s_next_sequence++;
         s_next_offset += payload_len;
         if (!send_ack(sequence, s_next_sequence, s_next_offset)) {
-            ota_ws_abort();
+            ota_ws_abort_internal();
             websocket_enable_reconnect();
+            ota_ws_unlock();
             continue;
         }
+        ota_ws_unlock();
     }
 }
 
-bool ota_ws_is_active(void)
+static bool ota_ws_is_active_locked(void)
 {
     return s_active;
 }
 
-bool ota_ws_session_pending(void)
+static bool ota_ws_session_pending_locked(void)
 {
     /* Remain reconnect-protected between LittleFS completion and firmware start. */
     return s_active || s_fs_phase_done;
 }
 
-void ota_ws_abort(void)
+static void ota_ws_abort_internal(void)
 {
+    ++s_ota_generation;
+    if (s_ota_generation == 0) ++s_ota_generation;
     if (s_ota_handle) {
         esp_ota_abort(s_ota_handle);
         s_ota_handle = 0;
@@ -302,7 +339,7 @@ void ota_ws_abort(void)
     memset(s_expected_sha256, 0, sizeof(s_expected_sha256));
 }
 
-esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
+static esp_err_t ota_ws_start_locked(uint32_t transfer_id, uint32_t image_size,
                        uint32_t chunk_size, const char *sha256_hex,
                        const char *image_type, bool filesystem_only)
 {
@@ -324,7 +361,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
         }
     }
 
-    ota_ws_abort();
+    ota_ws_abort_internal();
     s_filesystem_only = filesystem_only;
 
     if (strcmp(image_type, "filesystem") == 0) {
@@ -436,7 +473,7 @@ esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
     return ESP_OK;
 }
 
-esp_err_t ota_ws_receive_binary(const uint8_t *data, size_t len)
+static esp_err_t ota_ws_receive_binary_locked(const uint8_t *data, size_t len)
 {
     if (!s_active || s_failed || !data || len < OTA_WS_HEADER_SIZE ||
         len > OTA_WS_PACKET_SIZE) {
@@ -464,6 +501,7 @@ esp_err_t ota_ws_receive_binary(const uint8_t *data, size_t len)
 
     ota_ws_packet_t packet;
     packet.len = len;
+    packet.generation = s_ota_generation;
     memcpy(packet.bytes, data, len);
 
     if (xQueueSend(s_queue, &packet, 0) != pdTRUE) {
@@ -472,7 +510,7 @@ esp_err_t ota_ws_receive_binary(const uint8_t *data, size_t len)
     return ESP_OK;
 }
 
-esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
+static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
                         const char *sha256_hex)
 {
     uint8_t digest[32];
@@ -582,4 +620,68 @@ esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
     vTaskDelay(pdMS_TO_TICKS(1200));
     esp_restart();
     return ESP_OK;
+}
+
+
+/* Публичные API сериализуют доступ к состоянию OTA с writer task. */
+esp_err_t ota_ws_probe(uint32_t image_size)
+{
+    if (!ota_ws_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t err = ota_ws_probe_locked(image_size);
+    ota_ws_unlock();
+    return err;
+}
+
+void ota_ws_abort(void)
+{
+    if (!ota_ws_lock()) {
+        ESP_LOGE(TAG, "Cannot lock OTA state for abort");
+        return;
+    }
+    ota_ws_abort_internal();
+    ota_ws_unlock();
+}
+
+esp_err_t ota_ws_start(uint32_t transfer_id, uint32_t image_size,
+                       uint32_t chunk_size, const char *sha256_hex,
+                       const char *image_type, bool filesystem_only)
+{
+    if (!ota_ws_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t err = ota_ws_start_locked(transfer_id, image_size, chunk_size,
+                                        sha256_hex, image_type, filesystem_only);
+    ota_ws_unlock();
+    return err;
+}
+
+esp_err_t ota_ws_receive_binary(const uint8_t *data, size_t len)
+{
+    if (!ota_ws_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t err = ota_ws_receive_binary_locked(data, len);
+    ota_ws_unlock();
+    return err;
+}
+
+esp_err_t ota_ws_finish(uint32_t transfer_id, uint32_t image_size,
+                        const char *sha256_hex)
+{
+    if (!ota_ws_lock()) return ESP_ERR_NO_MEM;
+    esp_err_t err = ota_ws_finish_locked(transfer_id, image_size, sha256_hex);
+    ota_ws_unlock();
+    return err;
+}
+
+bool ota_ws_is_active(void)
+{
+    if (!ota_ws_lock()) return false;
+    bool active = ota_ws_is_active_locked();
+    ota_ws_unlock();
+    return active;
+}
+
+bool ota_ws_session_pending(void)
+{
+    if (!ota_ws_lock()) return false;
+    bool pending = ota_ws_session_pending_locked();
+    ota_ws_unlock();
+    return pending;
 }
