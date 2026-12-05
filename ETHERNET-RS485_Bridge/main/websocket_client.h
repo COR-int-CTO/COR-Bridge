@@ -27,6 +27,8 @@ bool websocket_client_send_wait(const char *message);
 void websocket_client_stop(void);
 void get_time_iso(char *buf, size_t len);
 bool websocket_send_text(const char *msg);
+/* При успехе владение msg переходит TX Manager; при отказе остаётся у вызывающего. */
+bool websocket_send_text_owned(char *msg);
 void bytes_to_hex(const uint8_t *data, int len, char *out, int out_size);
 int hex_to_bytes(const char *in, uint8_t *out, int max_len);
 void websocket_disable_reconnect(void);

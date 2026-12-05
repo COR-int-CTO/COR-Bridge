@@ -62,7 +62,8 @@ static const char *TAG = "websocket_client";
 #define WS_TX_REALTIME_QUEUE_LENGTH 2
 #define WS_TX_CONTROL_QUEUE_LENGTH 4
 #define WS_TX_QUEUE_LENGTH 8
-#define WS_TX_MAX_MESSAGE 2048
+#define WS_TX_MAX_MESSAGE 6144
+#define WS_TX_MAX_QUEUED_BYTES 8192
 typedef enum {
     WS_TX_PRIORITY_NORMAL = 0,
     WS_TX_PRIORITY_CONTROL = 1,
@@ -84,6 +85,7 @@ static SemaphoreHandle_t s_client_mutex;
 static TaskHandle_t s_ws_tx_task;
 static uint32_t s_client_generation = 1;
 static portMUX_TYPE s_ws_generation_mux = portMUX_INITIALIZER_UNLOCKED;
+static size_t s_ws_tx_queued_bytes;
 static uint32_t websocket_tx_generation_get(void)
 {
     uint32_t generation;
@@ -91,6 +93,24 @@ static uint32_t websocket_tx_generation_get(void)
     generation = s_client_generation;
     portEXIT_CRITICAL(&s_ws_generation_mux);
     return generation;
+}
+static bool websocket_tx_reserve_bytes(size_t length)
+{
+    bool reserved = false;
+    portENTER_CRITICAL(&s_ws_generation_mux);
+    if (length <= WS_TX_MAX_QUEUED_BYTES - s_ws_tx_queued_bytes) {
+        s_ws_tx_queued_bytes += length;
+        reserved = true;
+    }
+    portEXIT_CRITICAL(&s_ws_generation_mux);
+    return reserved;
+}
+static void websocket_tx_release_bytes(size_t length)
+{
+    portENTER_CRITICAL(&s_ws_generation_mux);
+    if (length <= s_ws_tx_queued_bytes) s_ws_tx_queued_bytes -= length;
+    else s_ws_tx_queued_bytes = 0;
+    portEXIT_CRITICAL(&s_ws_generation_mux);
 }
 static void websocket_tx_generation_advance(void)
 {
@@ -100,7 +120,7 @@ static void websocket_tx_generation_advance(void)
     portEXIT_CRITICAL(&s_ws_generation_mux);
 }
 static esp_err_t websocket_tx_init(void);
-static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result);
+static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result, bool take_ownership);
 static void websocket_tx_task(void *arg);
 static esp_err_t websocket_tx_init(void)
 {
@@ -119,7 +139,7 @@ static esp_err_t websocket_tx_init(void)
         return ESP_ERR_NO_MEM;
     return ESP_OK;
 }
-static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result)
+static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result, bool take_ownership)
 {
     if (!message || message[0] == '\0') return false;
     size_t length = strlen(message);
@@ -127,23 +147,48 @@ static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wai
         ESP_LOGE(TAG, "WS TX: сообщение слишком длинное (%u)", (unsigned)length);
         return false;
     }
-    if (websocket_tx_init() != ESP_OK) return false;
+    if (!websocket_tx_reserve_bytes(length)) {
+        ESP_LOGW(TAG, "WS TX queued payload budget exceeded");
+        return false;
+    }
+    if (websocket_tx_init() != ESP_OK) {
+        websocket_tx_release_bytes(length);
+        return false;
+    }
     ws_tx_item_t *item = calloc(1, sizeof(*item));
-    if (!item) return false;
-    item->payload = malloc(length + 1);
-    if (!item->payload) { free(item); return false; }
-    memcpy(item->payload, message, length + 1);
+    if (!item) {
+        websocket_tx_release_bytes(length);
+        return false;
+    }
+    if (take_ownership) {
+        item->payload = (char *)message;
+    } else {
+        item->payload = malloc(length + 1);
+        if (!item->payload) {
+            free(item);
+            websocket_tx_release_bytes(length);
+            return false;
+        }
+        memcpy(item->payload, message, length + 1);
+    }
     item->length = length;
     item->generation = websocket_tx_generation_get();
     if (wait_result) {
         item->completion = xSemaphoreCreateBinary();
-        if (!item->completion) { free(item->payload); free(item); return false; }
+        if (!item->completion) {
+            if (!take_ownership) free(item->payload);
+            free(item);
+            websocket_tx_release_bytes(length);
+            return false;
+        }
     }
     QueueHandle_t target_queue = (priority == WS_TX_PRIORITY_REALTIME) ? s_ws_tx_realtime_queue :
                                 (priority == WS_TX_PRIORITY_CONTROL) ? s_ws_tx_control_queue : s_ws_tx_queue;
     if (xQueueSend(target_queue, &item, wait_result ? portMAX_DELAY : 0) != pdTRUE) {
         if (item->completion) vSemaphoreDelete(item->completion);
-        free(item->payload); free(item);
+        if (!take_ownership) free(item->payload);
+        free(item);
+        websocket_tx_release_bytes(length);
         ESP_LOGW(TAG, "WS TX queue full (priority=%u); сообщение отклонено", priority);
         return false;
     }
@@ -153,6 +198,7 @@ static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wai
     esp_err_t result = item->result;
     vSemaphoreDelete(item->completion);
     free(item->payload); free(item);
+    websocket_tx_release_bytes(length);
     return result == ESP_OK;
 }
 static void websocket_tx_process_item(ws_tx_item_t *item)
@@ -179,6 +225,7 @@ static void websocket_tx_process_item(ws_tx_item_t *item)
         item->result = result;
         xSemaphoreGive(item->completion);
     } else {
+        websocket_tx_release_bytes(item->length);
         free(item->payload); free(item);
     }
 }
@@ -572,17 +619,17 @@ esp_err_t websocket_client_send(const char *message)
 {
     /* Неблокирующая постановка в очередь: безопасно из WS event callback. */
     if (!ws_connected) return ESP_ERR_INVALID_STATE;
-    return websocket_tx_enqueue(message, WS_TX_PRIORITY_NORMAL, false) ? ESP_OK : ESP_FAIL;
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_NORMAL, false, false) ? ESP_OK : ESP_FAIL;
 }
 esp_err_t websocket_client_send_priority(const char *message)
 {
     if (!ws_connected) return ESP_ERR_INVALID_STATE;
-    return websocket_tx_enqueue(message, WS_TX_PRIORITY_REALTIME, false) ? ESP_OK : ESP_FAIL;
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_REALTIME, false, false) ? ESP_OK : ESP_FAIL;
 }
 bool websocket_client_send_wait(const char *message)
 {
     if (!ws_connected) return false;
-    return websocket_tx_enqueue(message, WS_TX_PRIORITY_CONTROL, true);
+    return websocket_tx_enqueue(message, WS_TX_PRIORITY_CONTROL, true, false);
 }
 void websocket_client_stop(void)
 {
@@ -671,18 +718,24 @@ bool websocket_send_text(const char *msg)
         ESP_LOGW(TAG, "⚠️ WebSocket not connected, message not queued");
         return false;
     }
-
-
-      /* TLS-запись требует ~4437 байт непрерывного блока.
-     * Порог 6000 — запас на заголовки WS + запись record-заголовка. */
+    /* TLS-запись требует непрерывный внутренний блок; оставляем запас. */
     size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (largest < 6000) {
         ESP_LOGW(TAG, "skip WS send: largest=%u < 6000", (unsigned)largest);
         return false;
     }
-
-
     return websocket_client_send(msg) == ESP_OK;
+}
+
+bool websocket_send_text_owned(char *msg)
+{
+    if (!msg || !ws_connected) return false;
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    if (largest < 6000) {
+        ESP_LOGW(TAG, "skip owned WS send: largest=%u < 6000", (unsigned)largest);
+        return false;
+    }
+    return websocket_tx_enqueue(msg, WS_TX_PRIORITY_NORMAL, false, true);
 }
 
 
