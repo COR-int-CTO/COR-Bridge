@@ -389,7 +389,7 @@ static esp_err_t ota_ws_start_locked(uint32_t transfer_id, uint32_t image_size,
         esp_err_t erase_err = esp_partition_erase_range(s_partition, 0, erase_size);
         if (erase_err != ESP_OK) {
             ESP_LOGE(TAG, "LittleFS erase failed: %s", esp_err_to_name(erase_err));
-            ota_ws_abort();
+            ota_ws_abort_internal();
             return erase_err;
         }
         s_image_type = OTA_WS_IMAGE_FILESYSTEM;
@@ -426,14 +426,14 @@ static esp_err_t ota_ws_start_locked(uint32_t transfer_id, uint32_t image_size,
     mbedtls_sha256_init(&s_sha);
     s_sha_initialized = true;
     if (mbedtls_sha256_starts(&s_sha, 0) != 0) {
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return ESP_FAIL;
     }
 
     if (!s_queue) {
         s_queue = xQueueCreate(1, sizeof(ota_ws_packet_t));
         if (!s_queue) {
-            ota_ws_abort();
+            ota_ws_abort_internal();
             return ESP_ERR_NO_MEM;
         }
     } else {
@@ -451,7 +451,7 @@ static esp_err_t ota_ws_start_locked(uint32_t transfer_id, uint32_t image_size,
     if (!s_writer_task &&
         xTaskCreate(writer_task, "ota_ws_writer", OTA_WS_TASK_STACK,
                     NULL, OTA_WS_TASK_PRIORITY, &s_writer_task) != pdPASS) {
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return ESP_ERR_NO_MEM;
     }
 
@@ -522,13 +522,13 @@ static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
         !sha256_hex || strlen(sha256_hex) != 64 ||
         strcasecmp(sha256_hex, s_expected_sha256) != 0) {
         send_error("incomplete_or_metadata_mismatch");
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return ESP_ERR_INVALID_STATE;
     }
 
     if (mbedtls_sha256_finish(&s_sha, digest) != 0) {
         send_error("sha256_finish");
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return ESP_FAIL;
     }
     for (size_t i = 0; i < sizeof(digest); ++i) {
@@ -539,7 +539,7 @@ static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
 
     if (strcmp(digest_hex, s_expected_sha256) != 0) {
         send_error("sha256_mismatch");
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return ESP_ERR_INVALID_CRC;
     }
 
@@ -562,7 +562,7 @@ static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
             esp_err_t mount_err = ota_ws_remount_littlefs();
             if (mount_err != ESP_OK) {
                 send_error("littlefs_remount");
-                ota_ws_abort();
+                ota_ws_abort_internal();
                 return mount_err;
             }
             s_fs_unmounted = false;
@@ -579,7 +579,7 @@ static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
             s_fs_phase_done = true;
         }
         if (!send_control_json(msg)) {
-            ota_ws_abort();
+            ota_ws_abort_internal();
             return ESP_FAIL;
         }
         if (filesystem_only_completed) {
@@ -594,14 +594,14 @@ static esp_err_t ota_ws_finish_locked(uint32_t transfer_id, uint32_t image_size,
     s_ota_handle = 0;
     if (err != ESP_OK) {
         send_error("image_validation");
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return err;
     }
 
     err = esp_ota_set_boot_partition(s_partition);
     if (err != ESP_OK) {
         send_error("set_boot_partition");
-        ota_ws_abort();
+        ota_ws_abort_internal();
         return err;
     }
 
