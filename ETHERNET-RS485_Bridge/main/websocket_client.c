@@ -119,7 +119,7 @@ static esp_err_t websocket_tx_init(void)
         return ESP_ERR_NO_MEM;
     return ESP_OK;
 }
-static bool websocket_tx_enqueue(const char *message, bool wait_result)
+static bool websocket_tx_enqueue(const char *message, uint8_t priority, bool wait_result)
 {
     if (!message || message[0] == '\0') return false;
     size_t length = strlen(message);
