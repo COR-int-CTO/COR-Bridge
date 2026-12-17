@@ -328,7 +328,7 @@ esp_err_t nvs_save_session_settings(const fs_session_t *settings) {
 }
 
 
-/*
+
 esp_err_t nvs_load_session_settings(fs_session_t *settings)
 {
     if (settings == NULL) {
