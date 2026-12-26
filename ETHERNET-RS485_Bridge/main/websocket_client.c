@@ -309,10 +309,38 @@ bool websocket_is_reconnect_enabled(void)
 }
 
 
-static bool can_resolve_host(const char *host)
+static bool can_resolve_host(const char *url)
 {
-    struct hostent *he = gethostbyname(host);
-    return (he != NULL);
+    if (url == NULL || url[0] == '\0') {
+        ESP_LOGE(TAG, "DNS: empty WebSocket server URL");
+        return false;
+    }
+
+    /* gethostbyname() принимает только hostname, не полный URL. */
+    const char *authority = strstr(url, "://");
+    authority = authority ? authority + 3 : url;
+
+    size_t host_len = strcspn(authority, "/:?#");
+    char hostname[128];
+
+    if (host_len == 0 || host_len >= sizeof(hostname)) {
+        ESP_LOGE(TAG, "DNS: invalid WebSocket server URL");
+        return false;
+    }
+
+    memcpy(hostname, authority, host_len);
+    hostname[host_len] = '\0';
+
+    ESP_LOGI(TAG, "DNS: resolving WebSocket host '%s'", hostname);
+
+    struct hostent *he = gethostbyname(hostname);
+    if (he == NULL || he->h_addr_list == NULL || he->h_addr_list[0] == NULL) {
+        ESP_LOGE(TAG, "DNS: hostname '%s' could not be resolved", hostname);
+        return false;
+    }
+
+    ESP_LOGI(TAG, "DNS: hostname '%s' resolved successfully", hostname);
+    return true;
 }
 
 
@@ -345,9 +373,8 @@ void websocket_reconnect_task(void *pvParameters)
             websocket_client_stop();
             ws_connected = false;
 
-            // Проверяем, можно ли резолвить хост (извлечём хост из URI)
-            // Для простоты – проверяем фиксированный домен (или можно парсить из sys.ws_server)
-            if (!can_resolve_host("dev.monitoring.cor-int.com")) {
+            // Проверяем hostname, извлечённый из настроенного WebSocket URL.
+            if (!can_resolve_host(sys.ws_server)) {
                 ESP_LOGE(TAG, "❌ Cannot resolve host, postponing reconnect");
                 reconnect_fail_count++;
                 if (reconnect_fail_count >= MAX_DNS_ERRORS) {
