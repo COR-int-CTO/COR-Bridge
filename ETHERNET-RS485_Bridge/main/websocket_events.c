@@ -669,9 +669,9 @@ static bool handle_hex_data(cJSON *root)
         cloud_msg,
         sizeof(cloud_msg),
         "{"
-        "\\"command_type\\":\\"HEX request received\\","
-        "\\"command_name\\":\\"%s\\","
-        "\\"hex_data\\":\\"%s\\""
+        "\"command_type\":\"HEX request received\",
+        "\"command_name\":\"%s\",
+        "\"hex_data\":\"%s\""
         "}",
         command_name,
         clean_hex
