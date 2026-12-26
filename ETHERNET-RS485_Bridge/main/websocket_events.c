@@ -650,7 +650,34 @@ static bool handle_hex_data(cJSON *root)
 
     req.command_name[sizeof(req.command_name) - 1] = '\0';
 
-    rs485_master_send_req(&req);
+    /*
+     * Передаём запрос в очередь RS485.
+     * Подтверждение для backend отправляем только после успешной постановки
+     * команды в очередь, чтобы не подтверждать запрос, который шлюз не принял.
+     */
+    esp_err_t queue_result = rs485_master_send_req(&req);
+    if (queue_result != ESP_OK)
+    {
+        ESP_LOGE(TAG, "HEX request queue failed: %s", esp_err_to_name(queue_result));
+        return true;
+    }
+
+    /* Сообщаем cloud, что HEX-команда принята шлюзом и поставлена на отправку. */
+    char cloud_msg[512];
+
+    snprintf(
+        cloud_msg,
+        sizeof(cloud_msg),
+        "{"
+        "\\"command_type\\":\\"HEX request received\\","
+        "\\"command_name\\":\\"%s\\","
+        "\\"hex_data\\":\\"%s\\""
+        "}",
+        command_name,
+        clean_hex
+    );
+
+    websocket_send_text(cloud_msg);
 
     return true;
 }
