@@ -663,22 +663,21 @@ static bool handle_hex_data(cJSON *root)
     }
 
     /* Сообщаем cloud, что HEX-команда принята шлюзом и поставлена на отправку. */
-    char cloud_msg[512];
+       char cloud_msg[512];
 
     snprintf(
         cloud_msg,
         sizeof(cloud_msg),
         "{"
-        "\\"command_type\\":\\"HEX request received\\","
-        "\\"command_name\\":\\"%s\\","
-        "\\"hex_data\\":\\"%s\\""
+        "\"command_type\":\"HEX request received\","
+        "\"command_name\":\"%s\","
+        "\"hex_data\":\"%s\""
         "}",
         command_name,
         clean_hex
     );
 
     websocket_send_text(cloud_msg);
-
     return true;
 }
 
