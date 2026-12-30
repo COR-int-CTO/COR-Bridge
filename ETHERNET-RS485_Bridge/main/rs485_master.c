@@ -382,8 +382,12 @@ static void rs485_request_task(void *arg)
 
             if (rx_len > 0) {
 
-              //  ESP_LOGI(TAG, "Received %d bytes from RS485", rx_len);
-               // ESP_LOG_BUFFER_HEX(TAG, resp, rx_len);
+                ESP_LOGI(TAG,
+                         "RS485 RX: cmd=%s command_name=%s bytes=%d",
+                         req.cmd[0] ? req.cmd : "UNKNOWN",
+                         req.command_name[0] ? req.command_name : "UNKNOWN",
+                         rx_len);
+                ESP_LOG_BUFFER_HEX(TAG, resp, rx_len);
 
                 bytes_to_hex(resp, rx_len, hex_resp, sizeof(hex_resp));
 
