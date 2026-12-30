@@ -361,8 +361,18 @@ static void rs485_request_task(void *arg)
     const int uart_num = RS485_UART_NUM;
 
     while (s_running) {
-       static char ws_msg[512];          // <── создаётся один раз на итерацию, можно переиспользовать
-       static char hex_resp[256];        // <── тоже тут
+       /*
+        * Keep the raw UART receive limit unchanged for compatibility with
+        * existing Modbus/PI30/custom RS485 requests. HEX needs 2 chars per
+        * received byte plus the terminating NUL.
+        */
+       enum {
+           RS485_RESPONSE_MAX_BYTES = 256,
+           RS485_RESPONSE_HEX_SIZE = RS485_RESPONSE_MAX_BYTES * 2 + 1,
+           RS485_RESPONSE_WS_MSG_SIZE = 640
+       };
+       static char ws_msg[RS485_RESPONSE_WS_MSG_SIZE];
+       static char hex_resp[RS485_RESPONSE_HEX_SIZE];
 
         if (xQueueReceive(s_req_queue, &req, portMAX_DELAY) == pdTRUE) {
 
@@ -389,15 +399,43 @@ static void rs485_request_task(void *arg)
                          rx_len);
                 ESP_LOG_BUFFER_HEX(TAG, resp, rx_len);
 
+                const size_t required_hex_size = ((size_t)rx_len * 2U) + 1U;
+                if (required_hex_size > sizeof(hex_resp)) {
+                    ESP_LOGE(TAG,
+                             "HEX response buffer too small: rx_len=%d required=%u capacity=%u",
+                             rx_len,
+                             (unsigned)required_hex_size,
+                             (unsigned)sizeof(hex_resp));
+                    continue;
+                }
+
                 bytes_to_hex(resp, rx_len, hex_resp, sizeof(hex_resp));
 
-                // --- переиспользуем ws_msg здесь ---
-            snprintf(ws_msg, sizeof(ws_msg),
+                // Формируем прежний JSON-контракт без изменения полей.
+                int json_len = snprintf(
+                    ws_msg,
+                    sizeof(ws_msg),
                     "{\"cmd\":\"%s\",\"hex_response\":\"%s\",\"command_name\":\"%s\"}",
                     req.cmd[0] ? req.cmd : "UNKNOWN",
                     hex_resp,
-                    req.command_name[0] ? req.command_name : "UNKNOWN");
-            websocket_send_text(ws_msg);
+                    req.command_name[0] ? req.command_name : "UNKNOWN"
+                );
+
+                if (json_len < 0 || (size_t)json_len >= sizeof(ws_msg)) {
+                    ESP_LOGE(TAG,
+                             "RS485 response JSON truncated: len=%d capacity=%u",
+                             json_len,
+                             (unsigned)sizeof(ws_msg));
+                    continue;
+                }
+
+                ESP_LOGD(TAG,
+                         "RS485 response encoded: rx_len=%d hex_len=%d json_len=%d",
+                         rx_len,
+                         rx_len * 2,
+                         json_len);
+
+                websocket_send_text(ws_msg);
              //   ESP_LOGI(TAG, "Sent response back to WebSocket: %s", ws_msg);
 
             } else {

@@ -761,12 +761,33 @@ int hex_to_bytes(const char *in, uint8_t *out, int max_len)
 
 
 
- void bytes_to_hex(const uint8_t *data, int len, char *out, int out_size)
+void bytes_to_hex(const uint8_t *data, int len, char *out, int out_size)
 {
-    int pos = 0;
-    for (int i = 0; i < len; i++) {
-        pos += snprintf(out + pos, out_size - pos, "%02X", data[i]);
+    static const char hex_digits[] = "0123456789ABCDEF";
+
+    if (!out || out_size <= 0) {
+        return;
     }
+
+    out[0] = '\0';
+
+    if (!data || len <= 0) {
+        return;
+    }
+
+    /*
+     * Always reserve one byte for the terminating NUL and never emit
+     * a partial byte if the destination buffer is too small.
+     */
+    const int max_bytes = (out_size - 1) / 2;
+    const int bytes_to_encode = (len < max_bytes) ? len : max_bytes;
+
+    for (int i = 0; i < bytes_to_encode; ++i) {
+        out[i * 2]     = hex_digits[(data[i] >> 4) & 0x0F];
+        out[i * 2 + 1] = hex_digits[data[i] & 0x0F];
+    }
+
+    out[bytes_to_encode * 2] = '\0';
 }
 
 
